@@ -6,7 +6,11 @@
 
 安装后可从应用菜单或 Fcitx 托盘菜单打开「Nova 星语设置」。设置窗口需要 GTK 4 和 Python GObject，插件文件关联使用 shared-mime-info。Arch Linux 可用 `sudo pacman -S --needed gtk4 python-gobject shared-mime-info`。
 
-「输入方式」页可在全拼、启用的双拼和形码之间切换。选择在现有「Nova 星语（全拼）」入口生效，「Nova 星语（自然码）」入口可直接使用自然码。换辅助码会在后台重新编译词库，完成后重载 Fcitx 5。「插件」页支持导入、启停和移除用户插件。[插件格式与分发](plugins/README.md)
+「输入方式」页可在全拼、启用的双拼和形码之间切换。选择在现有「Nova 星语（全拼）」入口生效，「Nova 星语（自然码）」入口可直接使用自然码。换辅助码会在后台重新编译词库，完成后重载 Fcitx 5。「插件」页支持导入、启停和移除用户插件，也可以打开插件市场一键安装。[插件格式与分发](plugins/README.md)
+
+「选项」页的「整句模型」可以在内置 Nova-1 和已安装的 Nova-1 Lite、Large、Ultra 之间切换。模型在插件市场安装，装好后自动切换。Linux 版只用处理器计算，Large、Ultra 需要较新的高性能处理器；觉得慢可以换回内置 Nova-1 或 Lite。
+
+输入法本身不联网。只有设置窗口在打开或刷新插件市场、安装插件时联网，每个插件都要先通过整包 SHA-256 校验和格式检查才会安装。普通插件连不上 GitHub 时会换用 jsDelivr 或 Fastly 镜像；模型只从 GitHub 下载。
 
 Fcitx 5 默认把左 Shift 用作「临时切换输入法」，它会在系统英文键盘与 Nova 之间切换。要让左 Shift 在 Nova 内切换中英文，在 Fcitx 5 配置的「全局选项 → 热键」中清空「临时切换输入法」，保留 Ctrl+Space。未绑定全局快捷键的右 Shift 也可在 Nova 内切换中英文。
 

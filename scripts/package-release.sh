@@ -51,7 +51,7 @@ install -m644 "$root/resources/brand/xingyu-512.png" "$bundle/resources/brand/"
 install -m755 "$build/stage/lib/libnova.so" "$bundle/.build/stage/lib/"
 install -m755 "$build/stage/bin/nova-deploy" "$bundle/.build/stage/bin/"
 install -m755 "$root/settings/nova-settings" "$bundle/settings/"
-install -m644 "$root/settings/"{store.py,novaplugin.py} "$bundle/settings/"
+install -m644 "$root/settings/"{store.py,novaplugin.py,market.py} "$bundle/settings/"
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     install -Dm755 "$build/stage/lib/private/libleveldb.so.1" "$bundle/.build/stage/lib/private/libleveldb.so.1"
 fi

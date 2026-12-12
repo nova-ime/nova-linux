@@ -440,8 +440,11 @@ private:
                               (quanpin ? property("nova_layout_type") : std::string{}).c_str());
             api_.set_property(session, "nova_layout_dir",
                               (quanpin ? property("nova_layout_dir") : std::string{}).c_str());
+            // An empty model property makes nova-lm fall back to the bundled Nova-1.
             for (const auto *name : {"nova_dicts", "nova_keymap_dirs", "nova_phrases_dirs",
-                                     "nova_algebra_dirs", "nova_punct_dirs", "nova_hooks"}) {
+                                     "nova_algebra_dirs", "nova_punct_dirs", "nova_hooks",
+                                     "nova_lm_model", "nova_lm_tau", "nova_lm_repick_tau",
+                                     "nova_lm_reranker", "nova_lm_reranker_weight"}) {
                 api_.set_property(session, name, property(name).c_str());
             }
             api_.set_property(session, "nova_user_lua_dir", userData().c_str());

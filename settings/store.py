@@ -1,13 +1,14 @@
 """Linux storage and activation for Nova's platform-neutral data plugins."""
 
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import gzip
 import hashlib
 import itertools
 import json
+import mmap
 import os
 from pathlib import Path
 import re
@@ -28,7 +29,7 @@ OPTIONS = {
 TYPES = {
     "shuangpin": "双拼", "table": "形码", "aux": "辅助码", "dict": "词库",
     "theme": "主题", "keymap": "键位", "phrase": "短语", "algebra": "拼写规则", "punct": "符号与标点",
-    "hook": "Lua 钩子",
+    "hook": "Lua 钩子", "model": "整句模型",
 }
 DEFAULT_ENABLED = {"zrm", "flypy", "mspy", "sogou", "aux-zrm", "aux-flypy", "aux-moqi"}
 THEMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色",
@@ -38,6 +39,11 @@ PROPERTIES = {"dict": "nova_dicts", "keymap": "nova_keymap_dirs",
               "phrase": "nova_phrases_dirs", "algebra": "nova_algebra_dirs",
               "punct": "nova_punct_dirs", "hook": "nova_hooks"}
 MAX_BYTES = 32 * 1024 * 1024
+# Model packages (Nova-1 Lite / Large / Ultra) are streamed to disk and memory-mapped for validation.
+MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024
+MAX_FILES = 128
+MODEL_PROPERTIES = ("nova_lm_model", "nova_lm_tau", "nova_lm_repick_tau",
+                    "nova_lm_reranker", "nova_lm_reranker_weight")
 
 
 def fcitx_data():
@@ -91,6 +97,99 @@ def read_package(path):
     if errors or manifest is None:
         raise ValueError("\n".join(errors or ["缺少 manifest.yaml。"]))
     return files, manifest
+
+
+def model_role(plugin):
+    return plugin.manifest.get("role") or "primary"
+
+
+def package_manifest(path):
+    """Return the manifest text of a package without unpacking its payload."""
+    if path.is_dir():
+        manifest = path / "manifest.yaml"
+        return manifest.read_text(encoding="utf-8") if manifest.is_file() else None
+    with zipfile.ZipFile(path) as archive:
+        names = {info.filename: info for info in archive.infolist()}
+        for name in ("manifest.yaml", *[n for n in names if n.count("/") == 1 and n.endswith("/manifest.yaml")]):
+            info = names.get(name)
+            if info is not None and info.file_size <= 1024 * 1024:
+                return archive.read(info).decode("utf-8", errors="replace")
+    return None
+
+
+def unpack(path, destination, limit):
+    """Copy a folder or .novaplugin into destination with the rules of novaplugin.read_zip, streaming each file.
+
+    Returns the manifest text and the payload file names.
+    """
+    names, text, total = [], None, 0
+
+    def accept(name, size):
+        nonlocal total
+        if not novaplugin.FILE_RE.fullmatch(name) and name != "manifest.yaml":
+            raise ValueError(f"{name}：文件名不合规")
+        total += size
+        if len(names) >= MAX_FILES or total > limit:
+            raise ValueError(f"插件最多包含 {MAX_FILES} 个文件，解压后不得超过 {limit // (1024 * 1024)} MiB。")
+
+    def copy(stream, name, size):
+        written = 0
+        with (destination / name).open("xb") as out:
+            while chunk := stream.read(1024 * 1024):
+                written += len(chunk)
+                if written > size:
+                    raise ValueError(f"{name}：解压后的大小和记录不符")
+                out.write(chunk)
+        if written != size:
+            raise ValueError(f"{name}：解压后的大小和记录不符")
+
+    destination.mkdir(parents=True, exist_ok=True)
+    if path.is_dir():
+        if path.is_symlink():
+            raise ValueError("请选择普通文件夹。")
+        for member in sorted(path.iterdir()):
+            if member.name in novaplugin.IGNORED:
+                continue
+            if member.is_symlink() or not member.is_file():
+                raise ValueError("插件只能包含普通文件。")
+            size = member.stat().st_size
+            accept(member.name, size)
+            with member.open("rb") as stream:
+                copy(stream, member.name, size)
+            names.append(member.name)
+    else:
+        with zipfile.ZipFile(path) as archive:
+            infos = [i for i in archive.infolist()
+                     if i.filename.split("/")[0] not in novaplugin.IGNORED and not i.filename.endswith("/.DS_Store")]
+            if len({i.filename for i in infos}) != len(infos):
+                raise ValueError("压缩包里有重复文件名。")
+            listed = {i.filename for i in infos}
+            prefix = ""
+            if "manifest.yaml" not in listed:
+                tops = {n.split("/")[0] for n in listed}
+                if len(tops) == 1 and f"{next(iter(tops))}/manifest.yaml" in listed:
+                    prefix = next(iter(tops)) + "/"
+            for info in infos:
+                name = info.filename
+                if prefix and name == prefix:
+                    continue
+                if name.startswith("/") or ".." in name.split("/"):
+                    raise ValueError(f"{name}：zip 里的路径不合规")
+                name = name[len(prefix):] if prefix and name.startswith(prefix) else name
+                kind = stat.S_IFMT(info.external_attr >> 16)
+                if info.is_dir() or "/" in name or "\\" in name or kind not in {0, stat.S_IFREG}:
+                    raise ValueError(f"{info.filename}：插件只能包含普通文件")
+                accept(name, info.file_size)
+                with archive.open(info) as stream:
+                    copy(stream, name, info.file_size)
+                names.append(name)
+    if "manifest.yaml" in names:
+        names.remove("manifest.yaml")
+        text = (destination / "manifest.yaml").read_text(encoding="utf-8", errors="replace")
+        (destination / "manifest.yaml").unlink()
+    if text is None:
+        raise ValueError("缺少 manifest.yaml。")
+    return text, names
 
 
 def upgrade_aux_payload(files, text):
@@ -201,6 +300,7 @@ class Store:
             config["layout"] = "quanpin"
         for kind, prop in PROPERTIES.items():
             properties[prop] = "\n".join(self.plugin_dir(p) for p in enabled.values() if p.type == kind)
+        properties.update(self.model_properties(config, enabled))
         if properties["nova_hooks"]:
             for directory in ("plugin_data", "plugin_settings"):
                 (self.user / directory).mkdir(mode=0o700, exist_ok=True)
@@ -211,6 +311,33 @@ class Store:
             raise ValueError("主题路径不能包含换行。")
         config["theme_path"] = str(path) if path else ""
         atomic_text(self.settings, json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n")
+
+    def model_properties(self, config, enabled):
+        """The primary model is the one chosen in settings; a reranker is any enabled reranker plugin."""
+        properties = dict.fromkeys(MODEL_PROPERTIES, "")
+        primary = enabled.get(config.get("model"))
+        if primary is not None and primary.type == "model" and model_role(primary) == "primary":
+            properties["nova_lm_model"] = self.plugin_dir(primary) + "model.gguf"
+            properties["nova_lm_tau"] = str(primary.manifest.get("tau", ""))
+            properties["nova_lm_repick_tau"] = str(primary.manifest.get("repick_tau", ""))
+        elif config.get("model"):
+            config.pop("model")
+        reranker = next((p for p in enabled.values() if p.type == "model" and model_role(p) == "reranker"), None)
+        if reranker is not None:
+            properties["nova_lm_reranker"] = self.plugin_dir(reranker) + "model.gguf"
+            properties["nova_lm_reranker_weight"] = str(reranker.manifest.get("reranker_weight", ""))
+        return properties
+
+    def select_model(self, pid):
+        with self.edit() as config:
+            if pid:
+                plugin = self.plugins(config).get(pid)
+                if (not plugin or plugin.type != "model" or model_role(plugin) != "primary"
+                        or not self.enabled(config, plugin)):
+                    raise ValueError("整句模型当前不可用。")
+                config["model"] = pid
+            else:
+                config.pop("model", None)
 
     def theme_file(self, selection, plugins):
         if selection == "custom":
@@ -282,6 +409,9 @@ class Store:
         return path + "/"
 
     def import_plugin(self, source):
+        text = package_manifest(source)
+        if text is not None and novaplugin.parse_manifest(text)[0].get("type") == "model":
+            return self.import_model(source)
         files, text = upgrade_aux_payload(*read_package(source))
         manifest, errors = novaplugin.parse_manifest(text)
         if errors:
@@ -310,6 +440,43 @@ class Store:
             snapshot(self.user / "plugins" / pid, fingerprint, populate)
             config.setdefault("imported", {})[pid] = fingerprint
             config.setdefault("enabled", {})[pid] = True
+        return manifest["name"], warnings
+
+    def import_model(self, source):
+        staging = self.user / "plugins"
+        staging.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=staging, prefix=".import-") as work:
+            payload = Path(work) / "payload"
+            text, names = unpack(source, payload, MAX_MODEL_BYTES)
+            with ExitStack() as stack:
+                files = {}
+                for name in names:
+                    stream = stack.enter_context((payload / name).open("rb"))
+                    size = os.fstat(stream.fileno()).st_size
+                    if size > MAX_BYTES:
+                        files[name] = stack.enter_context(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
+                    else:
+                        files[name] = stream.read()
+                manifest, errors, warnings = novaplugin.check(files, text)
+            if errors:
+                raise ValueError("\n".join(errors))
+            if manifest.get("type") != "model":
+                raise ValueError("插件类型和清单不一致。")
+            fingerprint = hashlib.sha256(text.encode()).hexdigest()
+            pid = manifest["id"]
+            with self.edit() as config:
+                old = self.plugins(config).get(pid)
+                if old and old.type != "model":
+                    raise ValueError("同 ID 插件的类型必须一致。")
+
+                def populate(path):
+                    (path / "manifest.yaml").write_text(text, encoding="utf-8")
+                    for name in names:
+                        os.replace(payload / name, path / name)
+
+                snapshot(self.user / "plugins" / pid, fingerprint, populate)
+                config.setdefault("imported", {})[pid] = fingerprint
+                config.setdefault("enabled", {})[pid] = True
         return manifest["name"], warnings
 
     def upgrade(self, previous_shared=None):
@@ -366,7 +533,7 @@ class Store:
     def change_plugin(self, pid, enabled=None):
         with self.edit() as config:
             plugin = self.plugins(config)[pid]
-            active = {config.get("layout"), config.get("aux"),
+            active = {config.get("layout"), config.get("aux"), config.get("model"),
                       config.get("theme", "").removeprefix("plugin:")}
             if enabled is not True and pid in active:
                 raise ValueError("请先切换正在使用的插件。")

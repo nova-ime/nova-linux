@@ -13,8 +13,9 @@ from pathlib import Path
 import re
 from threading import Thread
 
-from novaplugin import parse_finite_num
-from store import LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store, setting_choices
+import market
+from novaplugin import parse_finite_num, version_tuple
+from store import LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store, model_role, setting_choices
 
 APP_ID = "org.novaime.Settings"
 SITE = "https://github.com/nova-ime/nova-linux"
@@ -44,6 +45,7 @@ class Settings(Gtk.Application):
         self.store = Store()
         self.window = None
         self.busy = False
+        self.market = None
 
     def do_activate(self):
         if self.window is None:
@@ -183,6 +185,13 @@ class Settings(Gtk.Application):
             control = Gtk.CheckButton(label=text, active=values.get(key, default))
             control.connect("toggled", lambda widget, key=key: self.set_value(key, widget.get_active(), True))
             panel.append(control)
+        models = {"": "Nova-1（内置）"}
+        models.update({p.id: p.manifest["name"] for p in self.plugins.values()
+                       if p.type == "model" and model_role(p) == "primary" and self.store.enabled(self.config, p)})
+        self.choose(panel, "整句模型", models, self.config.get("model", ""),
+                    lambda pid: self.task(lambda: self.store.select_model(pid), "整句模型已保存。"))
+        panel.append(label("更多档位（Lite、Large、Ultra）可在插件页的插件市场安装。"
+                           "Linux 版用处理器计算，Large、Ultra 需要较新的高性能处理器。", "dim-label"))
         styles = {"edit_as_you_go": "一边输一边选", "pick_at_end": "输入完再选"}
         style = self.config.get("input_style", "edit_as_you_go")
         self.choose(panel, "整句输入风格", styles, style,
@@ -247,9 +256,11 @@ class Settings(Gtk.Application):
         actions = box()
         actions.append(button("导入插件文件…", lambda: self.choose_import(False)))
         actions.append(button("导入文件夹…", lambda: self.choose_import(True)))
-        actions.append(Gtk.LinkButton.new_with_label("https://github.com/nova-ime/nova-plugins", "插件市场"))
+        actions.append(button("刷新插件市场" if self.market is not None else "打开插件市场", self.open_market))
         panel.append(actions)
-        active = {self.config.get("layout"), self.config.get("aux"),
+        if self.market is not None:
+            self.market_section(panel)
+        active = {self.config.get("layout"), self.config.get("aux"), self.config.get("model"),
                   self.config.get("theme", "").removeprefix("plugin:")}
         for plugin in sorted(self.plugins.values(), key=lambda p: (p.type, p.manifest["name"])):
             row = box()
@@ -278,6 +289,59 @@ class Settings(Gtk.Application):
                 row.append(remove)
             panel.append(row)
             panel.append(Gtk.Separator())
+
+    def open_market(self):
+        def load():
+            self.market = market.fetch()
+            return f"插件市场共有 {len(self.market)} 个插件。"
+        self.task(load, background=True)
+
+    def market_section(self, panel):
+        panel.append(label("插件市场", "heading"))
+        panel.append(label("只有打开或刷新插件市场、安装插件时才联网；输入法本身不联网。"
+                           "每个插件都要先通过整包 SHA-256 校验和格式检查才会安装。", "dim-label"))
+        for entry in self.market:
+            row = box()
+            description = box(True, 4)
+            description.set_hexpand(True)
+            description.append(label(entry.name, "heading"))
+            size = f"{entry.size / 1024 / 1024:.0f} MB" if entry.size >= 1024 * 1024 else f"{entry.size / 1024:.0f} KB"
+            description.append(label(" · ".join(item for item in (TYPES.get(entry.type, entry.type),
+                                                                    f"v{entry.version}", size) if item), "dim-label"))
+            if entry.description:
+                description.append(label(entry.description))
+            row.append(description)
+            installed = self.plugins.get(entry.id)
+            if entry.type not in TYPES or not entry.compatible:
+                action = Gtk.Button(label="此版本不支持", sensitive=False)
+            elif installed and version_tuple(installed.manifest.get("version", "0")) >= version_tuple(entry.version):
+                action = Gtk.Button(label="已安装", sensitive=False)
+            else:
+                action = button(f"更新到 v{entry.version}" if installed else "安装",
+                                lambda e=entry: self.install_entry(e))
+            action.set_valign(Gtk.Align.CENTER)
+            row.append(action)
+            panel.append(row)
+            panel.append(Gtk.Separator())
+
+    def install_entry(self, entry):
+        def progress(received, total):
+            GLib.idle_add(self.report, f"正在下载并校验 {entry.name}… {received * 100 // total}%")
+
+        def install():
+            self.store.user.mkdir(parents=True, exist_ok=True)
+            path = market.download(entry, self.store.user, progress)
+            try:
+                name, warnings = self.store.import_plugin(path)
+            finally:
+                path.unlink(missing_ok=True)
+            message = f"已安装 {name}。"
+            plugin = self.store.plugins(self.store.read()).get(entry.id)
+            if plugin and plugin.type == "model" and model_role(plugin) == "primary":
+                self.store.select_model(entry.id)
+                message += "已切换到这个整句模型。"
+            return message + (" " + " ".join(warnings) if warnings else "")
+        self.task(install, background=True)
 
     def plugin_controls(self, panel, plugin):
         values = self.store.plugin_settings(plugin)
