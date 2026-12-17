@@ -29,7 +29,8 @@ add_subdirectory("${NOVA_DEPS}/librime" librime EXCLUDE_FROM_ALL)
 add_library(nova-layout STATIC
     "${NOVA_UI}/src/model.cc"
     "${NOVA_UI}/src/layout.cc"
-    "${NOVA_UI}/src/theme.cc")
+    "${NOVA_UI}/src/theme.cc"
+    "${NOVA_UI}/src/skin_plan.cc")
 target_include_directories(nova-layout PUBLIC "${NOVA_UI}/include")
 target_compile_options(nova-layout PRIVATE -ffp-contract=off)
 
