@@ -16,7 +16,7 @@ Linux 版沿用 Nova 跨平台组件的目录名，Fcitx 相关代码放在 `sou
 | `package/`、`scripts/` | 安装实现、构建脚本和词库转换工具。安装入口为 `scripts/install.sh`。 |
 | `tests/` | Fcitx 端到端冒烟测试。 |
 
-共享源码来自 [nova-macos v1.0.6](https://github.com/nova-ime/nova-macos/tree/v1.0.6)。Linux 的模型线程和静态 ggml 适配保存在 `nova-lm/nova_lm.cc`。自然码键表的上游来源与授权见 [插件清单](../plugins/zrm/manifest.yaml)。
+共享源码来自 [nova-macos v1.0.6.2](https://github.com/nova-ime/nova-macos/tree/v1.0.6.2)。Linux 的模型线程和静态 ggml 适配保存在 `nova-lm/nova_lm.cc`。自然码键表的上游来源与授权见 [插件清单](../plugins/zrm/manifest.yaml)。
 
 `scripts/sources.sh` 根据 Git 子模块的版本准备 `.deps/librime`，并在这份构建副本中应用 Nova 补丁和接入插件。`scripts/prepare-data.sh` 下载并校验模型和万象词库，再把编译后的词库、模型和主题组装到 `.build/nova-data`。
 

@@ -14,7 +14,7 @@ import re
 from threading import Thread
 
 import market
-from novaplugin import parse_finite_num, version_tuple
+from novaplugin import compare_versions, parse_finite_num
 from store import LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store, model_role, setting_choices
 
 APP_ID = "org.novaime.Settings"
@@ -314,7 +314,7 @@ class Settings(Gtk.Application):
             installed = self.plugins.get(entry.id)
             if entry.type not in TYPES or not entry.compatible:
                 action = Gtk.Button(label="此版本不支持", sensitive=False)
-            elif installed and version_tuple(installed.manifest.get("version", "0")) >= version_tuple(entry.version):
+            elif installed and compare_versions(installed.manifest.get("version", "0"), entry.version) >= 0:
                 action = Gtk.Button(label="已安装", sensitive=False)
             else:
                 action = button(f"更新到 v{entry.version}" if installed else "安装",

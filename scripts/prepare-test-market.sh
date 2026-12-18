@@ -27,5 +27,6 @@ if [[ $(git -C "$directory" rev-parse HEAD) != "$commit" ||
     printf 'The marketplace test fixture differs from commit %s.\n' "$commit" >&2
     exit 1
 fi
-cmp "$root/settings/novaplugin.py" "$directory/scripts/novaplugin.py" >&2
+version=$(sed -n 's/^Version=//p' "$root/data/nova-addon.conf.in")
+cmp "$root/settings/novaplugin.py" <(sed "s/^NOVA_VERSION = .*/NOVA_VERSION = \"$version\"/" "$directory/scripts/novaplugin.py") >&2
 printf '%s\n' "$directory/plugins"

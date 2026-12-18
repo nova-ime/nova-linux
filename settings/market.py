@@ -49,8 +49,8 @@ class Entry:
 
     @property
     def compatible(self):
-        return not self.min_nova or (novaplugin.version_tuple(self.min_nova) <=
-                                     novaplugin.version_tuple(novaplugin.NOVA_VERSION))
+        return not self.min_nova or novaplugin.compare_versions(
+            self.min_nova, novaplugin.NOVA_VERSION) <= 0
 
 
 def bases():

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(nova-linux VERSION 1.0.6 LANGUAGES C CXX)
+project(nova-linux VERSION 1.0.6.2 LANGUAGES C CXX)
 
 include(CTest)
 find_package(Fcitx5Core 5.1.12 REQUIRED)

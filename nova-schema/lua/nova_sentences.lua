@@ -1264,18 +1264,21 @@ local function span_words(env, key, want, limit)
 end
 
 local PAGE_LIMIT = 36  -- 翻页时最多列多少个备选
+local WHOLE_CHAR_RESERVE = MAX_ALTS * 2  -- 块尾整块聚焦翻页时至少给首音节单字留两页空间
 
 -- 焦点块的全部备选。光标在块中间（选中了一个字）时第一页先列这个字的单字，再列同长度、别的长度的词，
 -- 后面接更多的单字和同长度词；光标在块末尾（Tab、点击、翻候选列落在这里，选中的是整块）时整词在前，
--- 单字接在所有词后面：用户要改的多半是整个词。
+-- 后面接首字单字（从左到右拆词重选，含当前首字本身），避免翻页后全被尾字或大量同长词占满而改不到前面的字。
 local function all_alternatives(env, tokens, offsets, block, cursor_syllable, whole)
     local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil)
-    local seen = { [block.text] = true }
-    for _, alt in ipairs(result) do seen[alt.text .. ":" .. (alt.from or "")] = true end
-    local function more(last, from, list)
+    local base_from = offsets[block.first]
+    local seen = {}
+    for _, alt in ipairs(result) do seen[alt.text .. ":" .. (alt.from or base_from)] = true end
+    local function more(last, from, list, cap)
+        local limit = cap or PAGE_LIMIT
         for _, text in ipairs(list) do
-            if #result >= PAGE_LIMIT then return end
-            local id = text .. ":" .. (from or "")
+            if #result >= limit then return end
+            local id = text .. ":" .. (from or base_from)
             if not seen[id] and text ~= block.text then
                 seen[id] = true
                 result[#result + 1] = { text = text, from = from, to = offsets[last] + #tokens[last] }
@@ -1283,19 +1286,36 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         end
     end
     local length = block.last - block.first + 1
-    local function more_chars()
-        if not (cursor_syllable and length > 1) then return end
-        local current = char_sub(block.text, cursor_syllable - block.first + 1, cursor_syllable - block.first + 1)
-        local allow_current = cursor_syllable < block.last
-        local chars = {}
-        for _, text in ipairs(span_words(env, tokens[cursor_syllable], 1, PAGE_LIMIT)) do
-            if allow_current or text ~= current then chars[#chars + 1] = text end
+    local function more_chars(k)
+        if not (k and length > 1) then return end
+        local current = char_sub(block.text, k - block.first + 1, k - block.first + 1)
+        local allow_current = k < block.last
+        local from, to = offsets[k], offsets[k] + #tokens[k]
+        for _, text in ipairs(span_words(env, tokens[k], 1, PAGE_LIMIT)) do
+            if #result >= PAGE_LIMIT then break end
+            if (allow_current or text ~= current) and text ~= block.text then
+                local id = text .. ":" .. from
+                if not seen[id] then
+                    seen[id] = true
+                    result[#result + 1] = { text = text, from = from, to = to }
+                end
+            end
         end
-        more(cursor_syllable, offsets[cursor_syllable], chars)
+        if allow_current and current ~= "" and not seen[current .. ":" .. from] then
+            local item = { text = current, from = from, to = to }
+            seen[current .. ":" .. from] = true
+            if #result >= PAGE_LIMIT then result[PAGE_LIMIT] = item else result[#result + 1] = item end
+        end
     end
-    if not whole then more_chars() end
-    more(block.last, nil, span_words(env, table.concat(tokens, "", block.first, block.last), length, PAGE_LIMIT))
-    if whole then more_chars() end
+    local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, PAGE_LIMIT)
+    if not whole then
+        more_chars(cursor_syllable)
+        more(block.last, nil, same_len)
+    else
+        more(block.last, nil, same_len, length > 1 and (PAGE_LIMIT - WHOLE_CHAR_RESERVE) or PAGE_LIMIT)
+        more_chars(block.first)
+        more(block.last, nil, same_len)
+    end
     return result
 end
 
@@ -1604,8 +1624,22 @@ local function frozen_lines(previous, same_input, open_from, bounds_used, input)
         local opened = open_from and tonumber(block.to) > open_from
         local from, to = tonumber(block.from), tonumber(block.to)
         local key = block.key
-        if input and from and to and to <= #input then key = input:sub(from + 1, to) end
-        if (same_input or settled) and not opened then
+        local key_matches = true
+        if input and from and to then
+            if to > #input then
+                key_matches = false
+            else
+                local actual = input:sub(from + 1, to)
+                -- 树里的显示键要么等于真实输入，要么是待定音节（末尾多了通配符 V）；
+                -- 切段或属性残留导致键对不上时绝不能硬覆盖为当前段子串，否则会把尾段冻结成旧词（nova-windows#50）。
+                if actual == block.key or actual .. WILDCARD == block.key then
+                    key = actual
+                else
+                    key_matches = false
+                end
+            end
+        end
+        if key_matches and (same_input or settled) and not opened then
             lines[#lines + 1] = string.format("%s:%s:%s:s:%s\n", block.from, block.to, key, block.text)
         end
     end
@@ -1746,12 +1780,27 @@ local function apply_learned(env, blocks, tokens)
     end
 end
 
+-- 树对应的段签名：整段（从 0 到末尾）直接用 context.input，与 nova_english/nova_table 兼容；
+-- 前面已有已确认分段（seg._start > 0）或未覆盖到末尾时带上起止，切段后不会误判 same_input 而沿用前段的树（nova-windows#50）。
+local function tree_input_key(context, seg)
+    if seg._start == 0 and seg._end == #context.input then return context.input end
+    return seg._start .. ":" .. seg._end .. ":" .. context.input
+end
+
+local function tree_input_start(value)
+    if not value or value == "" then return nil end
+    local s = value:match("^(%d+):%d+:")
+    return s and tonumber(s) or 0
+end
+
 -- 返回 nova_tree 属性，以及要替换首选时的新候选。
 local function build_tree(env, tokens, seg, cand, stop, partial)
     local context = env.engine.context
     local offsets = token_offsets(tokens)
-    local same_input = context:get_property("nova_tree_input") == context.input
-    local previous_text = context:get_property("nova_tree") or ""
+    local saved_input = context:get_property("nova_tree_input") or ""
+    local same_input = saved_input == tree_input_key(context, seg)
+    local saved_start = tree_input_start(saved_input)
+    local previous_text = (saved_start ~= nil and saved_start ~= seg._start) and "" or (context:get_property("nova_tree") or "")
     -- 末尾单键简拼（双拼简拼混输，nova_qp_tail 由 nova_quanpin 标，是当时的整串编码）：猜的字只给这一步看。
     -- 离开这一步后接着用猜字之前的树（nova_tree_base），和不装插件时没打完的音节一样，
     -- 下一键看到的上一棵树、词块稳定的计数（合并人名用）都和平时相同。
@@ -2188,7 +2237,7 @@ local function func(input, env)
                 tree = (tree == "" or tree == "\n") and line or tree .. "\n" .. line
             end
             context:set_property("nova_tree", tree)
-            context:set_property("nova_tree_input", context.input)
+            context:set_property("nova_tree_input", tree_input_key(context, seg))
         end
         yield(shown)
         -- 固定之后只剩这一条整句，别的候选和固定段无关。

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <cstdio>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -730,14 +731,247 @@ static void TestThemeFiles() {
   fs::remove_all(root);
 }
 
+static void TestRefinedBadge() {
+  // 未改写块不带 r 标记、不画 ✦；被 Stage-2 实际改写的块带 r 标记、在词块内画克制 ✦ 且宽度增加 2 + 6 = 8。
+  std::string plain = Line("0", 0, 4, "yhpk", "杨平");
+  std::string refined = Line("0r", 0, 4, "yhpk", "杨苹");
+  NovaUITree* tp = nova_ui_tree_parse(plain.c_str());
+  NovaUITree* tr = nova_ui_tree_parse(refined.c_str());
+  int np = 0, nr = 0;
+  const NovaUIBlock* bp = nova_ui_tree_blocks(tp, &np);
+  const NovaUIBlock* br = nova_ui_tree_blocks(tr, &nr);
+  CHECK(np == 1 && !bp[0].refined);
+  CHECK(nr == 1 && br[0].refined);
+  Laid lp(ContentFromTree(tp), 15, false, false, 400, false);
+  Laid lr(ContentFromTree(tr), 15, false, false, 400, false);
+  CHECK(lp.Run("\xE2\x9C\xA6") == nullptr);
+  const NovaUIRun* star = lr.Run("\xE2\x9C\xA6");
+  CHECK(star != nullptr);
+  if (star) {
+    CHECK(star->font == NOVA_FONT_LABEL);
+    CHECK(star->color == NOVA_COLOR_CHIP_TEXT);
+  }
+  CHECK(lp.v->box_count == 1 && lr.v->box_count == 1);
+  CHECK_NEAR(lr.v->boxes[0].rect.width - lp.v->boxes[0].rect.width, 8.0);  // kBadgeGap(2) + FakeMeasure("✦", LABEL=6)
+  nova_ui_tree_free(tp);
+  nova_ui_tree_free(tr);
+}
+
+// 字母行的音节空隙：nova_ui_assemble 按引擎编码切音节，排版时在空隙处让出半个字母宽。
+static std::vector<int> Breaks(const char* input, const std::string& tree, const char* raw = nullptr,
+                               const char* map = nullptr) {
+  const char* texts[] = {"x"};
+  const char* comments[] = {""};
+  NovaUIAssembleInput in = {};
+  in.input = input;
+  in.prop_tree = tree.c_str();
+  in.num_candidates = 1;
+  in.count = 1;
+  in.texts = texts;
+  in.comments = comments;
+  in.prop_qp_raw = raw;
+  in.prop_qp_map = map;
+  Assembled a(in);
+  return std::vector<int>(a.v->letter_breaks, a.v->letter_breaks + a.v->letter_break_count);
+}
+
+static void TestLetterBreaks() {
+  using V = std::vector<int>;
+  // 自然码：一块里两个音节、两块之间都隔开
+  CHECK(Breaks("wodeni", Line("0", 0, 4, "wode", "我的") + Line("0", 4, 6, "ni", "你")) == V({2, 4}));
+  // 辅助码跟在音节后面，不单独隔开（大写、反引号两种）
+  CHECK(Breaks("niREhk", Line("0", 0, 6, "niREhk", "你好")) == V({4}));
+  CHECK(Breaks("ni`rehk", Line("0", 0, 7, "ni`rehk", "你好")) == V({5}));
+  // 简拼（声母键 + V）：别家双拼、混输时字母行是用户打的键，按 nova_qp_map 换算：wm -> w m
+  CHECK(Breaks("wVmV", Line("0", 0, 4, "wVmV", "我们"), "wm", "0,0,1,1,2") == V({1}));
+  // 全拼：拼音 nihao，编码 nihk -> ni hao
+  CHECK(Breaks("nihk", Line("0", 0, 4, "nihk", "你好"), "nihao", "0,0,2,2,5") == V({2}));
+  // 没打完的音节不在词块里，也和前面隔开：cha c
+  CHECK(Breaks("iai", Line("0", 0, 2, "ia", "查"), "chac", "0,0,3,4") == V({3}));
+  // 用户自己打了撇号：不再加空隙
+  CHECK(Breaks("woni", Line("0", 0, 2, "wo", "我") + Line("0", 2, 4, "ni", "你"), "wo'ni", "0,1,2,4,5").empty());
+  // 英文块（e）、打错键的原样字母（t）里面不切
+  CHECK(Breaks("github", Line("0ea0", 0, 6, "github", "github")).empty());
+  CHECK(Breaks("woxyzq", Line("0", 0, 2, "wo", "我") + Line("0t", 2, 6, "xyzq", "xyzq")) == V({2}));
+  // 只有一个字母（树是空行）：没有空隙
+  CHECK(Breaks("w", "\n").empty());
+
+  // 排版：字母宽 8，空隙 4。woni 在 2 前面有空隙：n 从 18 + 2*8 + 4 开始
+  std::string tree = Line("0", 0, 2, "wo", "我") + Line("0f", 2, 4, "ni", "你");
+  NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+  NovaUIContent c = ContentFromTree(t);
+  c.letters = "woni";
+  int br[] = {2};
+  c.letter_breaks = br;
+  c.letter_break_count = 1;
+  c.cursor = 2;
+  {
+    Laid L(c, 15, false, false, 900, false);
+    CHECK_NEAR(L.v->boxes[0].rect.width, 4 * 8 + 4 + 16);  // 底多出一个空隙
+    CHECK_NEAR(L.v->boxes[2].rect.x, 18 + 2 * 8 + 4 + 1);  // 第二块的线从 n 的左边开始
+    CHECK_NEAR(L.v->boxes[2].rect.width, 2 * 8 - 2);
+    double xs[4];
+    int k = 0;
+    for (int i = 0; i < L.v->hit_count; i++)
+      if (L.v->hits[i].action == NOVA_ACTION_CURSOR && k < 4) xs[k++] = L.v->hits[i].rect.x;
+    CHECK(k == 4);
+    CHECK_NEAR(xs[1], 18 + 8);
+    CHECK_NEAR(xs[2], 18 + 2 * 8 + 4);
+    // 光标在空隙上（第 2 个字母之前）：画在空隙正中，x = 18 + 16 + 2 - 1
+    for (int i = 0; i < L.v->box_count; i++)
+      if (L.v->boxes[i].color == NOVA_COLOR_FOCUS && L.v->boxes[i].radius == 1) CHECK_NEAR(L.v->boxes[i].rect.x, 18 + 16 + 2 - 1);
+  }
+  {
+    // 一块盖住两个音节（wode 我的）：线连着画过空隙
+    std::string one = Line("0", 0, 4, "wode", "我的");
+    NovaUITree* t1 = nova_ui_tree_parse(one.c_str());
+    NovaUIContent d = ContentFromTree(t1);
+    d.letters = "wode";
+    d.letter_breaks = br;
+    d.letter_break_count = 1;
+    d.cursor = 4;
+    Laid L(d, 15, false, false, 900, false);
+    CHECK_NEAR(L.v->boxes[1].rect.width, 4 * 8 + 4 - 2);
+    for (int i = 0; i < L.v->box_count; i++)
+      if (L.v->boxes[i].color == NOVA_COLOR_FOCUS && L.v->boxes[i].radius == 1) CHECK_NEAR(L.v->boxes[i].rect.x, 18 + 4 * 8 + 4 - 1);
+    nova_ui_tree_free(t1);
+  }
+  nova_ui_tree_free(t);
+}
+
+static void TestLongLettersAndPreeditWrap() {
+  // 1. 极端长句：编码区在 max_width 内优先按音节边界折行，不超出 max_width，光标和点击热区均落在对应行。
+  // FakeMeasure 下 NOVA_FONT_LETTER 字母宽 8，gap 4；edge=10，chip_padding=8。
+  // max_width = 120 -> inner limit = 120 - 20 - 16 = 84；
+  // 10 个 2 字母音节（每音节宽 16，空隙 4）：一行最多放 4 个音节（16*4 + 4*3 = 76 <= 84，5 个需 96 > 84）-> 折成 3 行（4+4+2）。
+  std::string tree;
+  std::string code;
+  std::vector<int> br;
+  for (int i = 0; i < 10; i++) {
+    if (i > 0) br.push_back(i * 2);
+    code += "ni";
+    tree += Line(i == 9 ? "0f" : "0", i * 2, i * 2 + 2, "ni", "你");
+  }
+  NovaUITree* t = nova_ui_tree_parse(tree.c_str());
+  NovaUIContent c = ContentFromTree(t);
+  c.letters = code.c_str();
+  c.letter_breaks = br.data();
+  c.letter_break_count = static_cast<int>(br.size());
+  c.cursor = static_cast<int>(code.size());
+  {
+    Laid L(c, 15, false, false, 120, false);
+    CHECK(L.v->width <= 120.0);
+    // 统计字母行的不同基线数（应折成 3 行）
+    std::set<int> letter_ys;
+    for (int i = 0; i < L.v->run_count; i++) {
+      if (L.v->runs[i].font == NOVA_FONT_LETTER) {
+        letter_ys.insert(static_cast<int>(std::round(L.v->runs[i].baseline)));
+        CHECK(L.v->runs[i].x + 8.0 <= 120.0 - 10.0);
+      }
+    }
+    CHECK(letter_ys.size() == 3);
+    // 光标在末尾（第 3 行第 2 个音节右缘）
+    bool found_cursor = false;
+    for (int i = 0; i < L.v->box_count; i++) {
+      const NovaUIBox& b = L.v->boxes[i];
+      if (b.color == NOVA_COLOR_FOCUS && b.radius == 1 && b.rect.width == 2.0) {
+        found_cursor = true;
+        CHECK(b.rect.x > 18.0);
+        CHECK(b.rect.x < 120.0);
+        // 第 3 行：row=2 -> top = edge(10) + 2*row_h(23) + 3 = 59
+        CHECK_NEAR(b.rect.y, 10.0 + 2 * 23.0 + 3.0);
+      }
+    }
+    CHECK(found_cursor);
+    // 字母热区覆盖全部 20 个字母且分布在 3 个不同 y 上
+    std::set<int> hit_ys;
+    int cursor_hits = 0;
+    for (int i = 0; i < L.v->hit_count; i++) {
+      if (L.v->hits[i].action == NOVA_ACTION_CURSOR) {
+        cursor_hits++;
+        hit_ys.insert(static_cast<int>(std::round(L.v->hits[i].rect.y)));
+      }
+    }
+    CHECK(cursor_hits == 20);
+    CHECK(hit_ys.size() == 3);
+  }
+  {
+    // upward=true 时编码区放最底部且不超宽
+    Laid L(c, 15, false, false, 120, true);
+    CHECK(L.v->width <= 120.0);
+    // 背景深色底盒高度应为 3 行高（3 * 23 = 69）
+    bool found_bg = false;
+    for (int i = 0; i < L.v->box_count; i++) {
+      if (L.v->boxes[i].color == NOVA_COLOR_ALT_FILL && L.v->boxes[i].rect.height >= 68.0) found_bg = true;
+    }
+    CHECK(found_bg);
+  }
+  nova_ui_tree_free(t);
+
+  // 2. 单个跨行多音节词块：下划线在每一行独立绘制，不超出 max_width。
+  {
+    std::string big_tree = Line("0", 0, 12, "wodenitament", "我们你们他们");
+    NovaUITree* tb = nova_ui_tree_parse(big_tree.c_str());
+    NovaUIContent cb = ContentFromTree(tb);
+    cb.letters = "wodenitament";
+    int br2[] = {2, 4, 6, 8, 10};
+    cb.letter_breaks = br2;
+    cb.letter_break_count = 5;
+    cb.cursor = 12;
+    Laid L(cb, 15, false, false, 100, false);
+    CHECK(L.v->width <= 100.0);
+    int underline_segs = 0;
+    for (int i = 0; i < L.v->box_count; i++) {
+      const NovaUIBox& b = L.v->boxes[i];
+      if (b.rect.height == 2.0 && b.radius == 0.0) {
+        underline_segs++;
+        CHECK(b.rect.x + b.rect.width <= 100.0);
+      }
+    }
+    CHECK(underline_segs >= 2);
+    nova_ui_tree_free(tb);
+  }
+
+  // 3. 无音节空隙的超长英文串：按字符折行不超宽。
+  {
+    NovaUIContent ce = {};
+    ce.letters = "abcdefghijklmnopqrstuvwxyz0123456789";
+    ce.cursor = 36;
+    Laid L(ce, 15, false, false, 120, false);
+    CHECK(L.v->width <= 120.0);
+    std::set<int> ys;
+    for (int i = 0; i < L.v->run_count; i++) ys.insert(static_cast<int>(std::round(L.v->runs[i].baseline)));
+    CHECK(ys.size() >= 3);
+  }
+
+  // 4. 超长 preedit（无 letters 时）：按字符折行且保留选区高亮范围。
+  {
+    NovaUIContent cp = {};
+    cp.preedit = "abcdefghijklmnopqrstuvwxyz";
+    cp.sel_location = 5;
+    cp.sel_length = 15;
+    Laid L(cp, 15, false, false, 120, false);
+    CHECK(L.v->width <= 120.0);
+    CHECK(L.v->run_count >= 2);
+    int total_hl = 0;
+    for (int i = 0; i < L.v->run_count; i++) {
+      if (L.v->runs[i].hl_end > L.v->runs[i].hl_start) total_hl += (L.v->runs[i].hl_end - L.v->runs[i].hl_start);
+    }
+    CHECK(total_hl == 15);
+  }
+}
+
 int main() {
   TestParse();
   TestPalette();
   TestAssemble();
   TestLayoutStatusAndEmpty();
   TestLayoutTree();
+  TestRefinedBadge();
   TestLayoutOverviewAndPage();
   TestLayoutLetters();
+  TestLetterBreaks();
+  TestLongLettersAndPreeditWrap();
   TestLayoutList();
   TestTheme();
   TestThemeFiles();

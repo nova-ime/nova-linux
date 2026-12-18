@@ -169,6 +169,17 @@ local function shift_properties(ctx, at, removed, inserted, aux, tail_only)
     end
 end
 
+-- 退格、Delete 删空了当前分句：只清这一句。ctx:clear() 连标点暂存的前文（nova_pending_prefix）一起清，
+-- 打错一个字母退格就丢掉前面整段（nova-windows#37）。有暂存时只把输入置空，前文和暂存的撤回记录都留着，
+-- 再退格由 nova_pending_punctuation 撤回上一次暂存；没有暂存时照旧 ctx:clear()，和不开插件时一样。
+local function clear_clause(ctx)
+    if (ctx:get_property("nova_pending_prefix") or "") ~= "" then
+        ctx.input = ""
+    else
+        ctx:clear()
+    end
+end
+
 -- 在光标处插入 text，或删去光标前（before=true）/后的一个字母。只处理光标不在末尾的情形。
 local function insert_at_cursor(ctx, text)
     local input, cursor = ctx.input, cursor_of(ctx)
@@ -187,7 +198,7 @@ local function delete_at_cursor(ctx, before)
     ctx:set_property("nova_cursor", tostring(at))
     ctx:set_property("nova_qp_caret", "")
     ctx:set_property("nova_alt_page", "")
-    if #input == 1 then ctx:clear() return end
+    if #input == 1 then clear_clause(ctx) return end
     ctx.input = input:sub(1, at) .. input:sub(at + 2)
 end
 
@@ -375,6 +386,40 @@ local function find_choice(blocks, focus, label)
     end
 end
 
+-- 普通候选列表（翻页或移动高亮）里按序号或空格选词时，按菜单候选的实际范围交给 choose 固定，
+-- 不回落 Rime selector 关闭前段（否则面板只剩尾段、前文从树面板消失，nova-windows#50）。
+local function menu_choice_at(seg, blocks, index, input)
+    if index < 0 or seg.menu:prepare(index + 1) <= index then return nil end
+    local cand = seg.menu:get_candidate_at(index)
+    local abs_from = cand and (cand._start or cand.start)
+    if not cand or not abs_from or not cand._end or cand.text == "" then return nil end
+    local from, to = abs_from - seg._start, cand._end - seg._start
+    if from < 0 or to > #input or from >= to then return nil end
+    -- 优先取候选起点处的词块：支持短于块（单字）、等长、或跨多个相邻块。
+    for _, block in ipairs(blocks) do
+        if block.from == from then
+            return block, { text = cand.text, to = to }
+        end
+    end
+    -- 候选从词块中间开始时，带上 alt.from，交给 choose 保留候选前的字。
+    for _, block in ipairs(blocks) do
+        if block.from < from and from < block.to and to <= block.to then
+            return block, { text = cand.text, from = from, to = to }
+        end
+    end
+    return nil
+end
+
+local function menu_choice(env, seg, blocks, label, input)
+    local cfg = env.engine and env.engine.schema and env.engine.schema.config
+    local page_size = (cfg and cfg:get_int("menu/page_size")) or 5
+    if page_size < 1 then page_size = 5 end
+    if label < 1 or label > page_size then return nil end
+    local selected = seg.selected_index or 0
+    local index = math.floor(selected / page_size) * page_size + label - 1
+    return menu_choice_at(seg, blocks, index, input)
+end
+
 -- 段内每个音节的起止，和 nova_sentences 的 syllables 同一套切法。
 -- 全拼末尾 1 字节的待定音节不算进来：伸缩、删词、block_chars 在这些块上安全地不生效。
 -- 2 字节的补全猜测是确定的音节，照常参与。
@@ -535,7 +580,9 @@ local function choose(env, seg, blocks, chosen, alt)
     -- 单字备选从块中间开始，只换光标处这个字。
     local from = alt.from or chosen.from
     local replaced = parse_records(ctx:get_property("nova_replaced"))
-    if from == 0 and alt.to == #input then
+    -- 只有当前段就是整段输入时，才能走“整段换备选并立即上屏”；
+    -- 前面已有已确认分段（seg._start > 0）时，备选只覆盖当前尾段，走 commit_alternative 的回落会只提交尾段并清空前文（nova-windows#50）。
+    if seg._start == 0 and from == 0 and alt.to == #input then
         -- 被换掉的是整段原来显示的字，树上几块都一样（规则 4）。
         commit_alternative(env, seg, alt.text, original_of(input, blocks, 0, #input, replaced), true)
         return
@@ -561,12 +608,16 @@ local function choose(env, seg, blocks, chosen, alt)
     ctx:set_property("nova_alt_page", "")
     ctx:set_property("nova_cycle", "")
     ctx:set_property("nova_redecode", "")
-    -- 聚焦时选了整块（或更长的词）：焦点挪到右边下一块，和按一次 Tab 一样，接着改下一块；选的是最后一块才退出焦点。
-    -- 后面的块跟着重新解码，边界要等树出来才知道：先把光标放进下一块的第一个字母，nova_focus_next 记下下一块的起点，
-    -- nova_sentences 出树时按新树把光标挪到那块末尾（整块选中）。
-    -- 只换了块里的一个字（或块开头的短词）时留在这块，用户多半还要看同一个词里别的字。
-    local inner = alt.to <= chosen.to and not (from == chosen.from and alt.to == chosen.to)
-    if not inner and select(2, cursor_of(ctx)) then
+    -- 聚焦时选了整块（或更长的词），或在块尾整块聚焦下选了块开头前缀拆词：焦点挪到右边下一块，接着改后续音节；
+    -- 选的是最后一块整块才退出焦点。后半段跟着重新解码，边界要等树出来才知道：先把光标放进下一块的第一个字母，
+    -- nova_focus_next 记下下一块的起点，nova_sentences 出树时按新树把光标挪到那块末尾（整块选中）。
+    -- 光标在块中间选单字，或块尾选非首字单字时留在原位，用户多半还要看同一个词里别的字。
+    local cursor, focused = cursor_of(ctx)
+    local advance = focused and (
+        alt.to > chosen.to
+        or (from == chosen.from and (alt.to == chosen.to or cursor == seg._start + chosen.to))
+    )
+    if advance then
         if alt.to < #input then
             ctx:set_property("nova_focus_next", (seg._start + alt.to) .. ":" .. ctx.input)
             set_cursor(ctx, seg._start + alt.to + 1, true)
@@ -902,9 +953,21 @@ local function pending_letter(input)
     end
 end
 
+-- 全拼、别家双拼：内部编码最后一个字母对应的那段打的字母（nihaozho 的 zho），由 nova_quanpin 在
+-- nova_qp_last 发布；最后一个单元占多个编码字母（中间删过字母的乱码）时为空，没有时返回 nil。
+local function raw_tail(ctx)
+    if (ctx:get_property("nova_qp_raw") or "") == "" then return nil end
+    local tail = ctx:get_property("nova_qp_last") or ""
+    if not tail:match("^%a+$") then return nil end
+    return tail
+end
+
 -- 空格：末尾有半个音节、但树没有覆盖它时（双拼，或全拼树建失败），完整的部分直接上屏，
 -- 半个音节留下继续输入。全拼正常时树的首选覆盖整个输入，走不到这里。
 -- Rime 默认只确认前面那段、不上屏，后面那个字母自成一段，必须补全它整句才能上屏。
+-- 全拼、别家双拼留下的是用户打的那几个字母（nihaozho 留 zho），上屏后按原样重新打一遍，
+-- 和直接打这几个字母完全一样；只放回一个内部编码字母的话，nova_quanpin 只能反推，
+-- u 会变成 sh、zho 只剩 zh（nova-windows#39）。
 local function commit_before_pending(env, seg)
     local ctx = env.engine.context
     if seg._start ~= 0 or seg.selected_index > 0 then return false end
@@ -913,9 +976,14 @@ local function commit_before_pending(env, seg)
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end ~= seg._end - 1 then return false end
     local text = top.text
+    local tail = raw_tail(ctx)
     ctx:pop_input(1)
     commit_alternative(env, ctx.composition:back(), text)
-    ctx:push_input(letter)
+    if tail then
+        for ch in tail:gmatch(".") do env.engine:process_key(KeyEvent(ch)) end
+    else
+        ctx:push_input(letter)
+    end
     return true
 end
 
@@ -923,6 +991,7 @@ end
 -- 剩下的字母另成一段（o 开头的还会被符号表接走），要再按一次空格。这里一次上屏：前面的字 + 原样的字母。
 local function commit_with_raw_tail(env, seg)
     local ctx = env.engine.context
+    if seg._start ~= 0 then return false end
     local top = seg.menu:get_candidate_at(0)
     if not top or top._end >= seg._end then return false end
     local tail, text = ctx.input:sub(top._end + 1), top.text
@@ -949,6 +1018,7 @@ end
 -- 输入就是用户打的字母；全拼、别家双拼由 nova_quanpin 处理，到不了这里。
 -- 原来 emacs_editing 预设在输入中接管的键：⌃A ⌃E ⌃B ⌃F ⌃H ⌃D ⌃K ⌃G ⌃P ⌃N ⌃Y ⌃V、⌥V（⌃[ 仍由 default.yaml 当 Esc）。
 local FORMER_EMACS_KEY = { ["a" .. string.byte("v")] = true }
+local CTRL_K = string.byte("k")
 for c in ("aebfhdkgpnyv"):gmatch(".") do FORMER_EMACS_KEY["c" .. string.byte(c)] = true end
 
 local EDIT_KEYS = { backspace = "BackSpace", delete_char = "Delete", cancel = "Escape" }
@@ -962,7 +1032,7 @@ end
 -- 把输入在 at 处的 removed 个字母换成 text，光标停在 caret（到了末尾就取消焦点）。
 local function splice(ctx, at, removed, text, caret)
     local input = ctx.input
-    if removed >= #input and text == "" then ctx:clear() return end
+    if removed >= #input and text == "" then clear_clause(ctx) return end
     shift_properties(ctx, at, removed, #text)
     ctx:set_property("nova_qp_caret", "")
     ctx:set_property("nova_alt_page", "")
@@ -1022,6 +1092,13 @@ local function func(key, env)
     if ctx.input == "" then return 2 end
     -- 原来 emacs_editing 预设在输入中接管的键（现在由插件 keymap-emacs 提供）：没绑动作时输入中吞掉、不做事，
     -- 和去掉预设前一样不落到应用里（文本框里 ⌃K 删到行尾、终端里 ⌃D 发 EOF，输入串却还在）。
+    -- Ctrl+K 删词（nova-windows#43）：README、使用说明写的「Shift+Delete 或 Ctrl+K」。原来由 emacs_editing 预设
+    -- 换成 Shift+Delete，去掉预设后没人接，被下面吞掉。补发 Shift+Delete，走和它完全一样的删法（词块树、
+    -- 普通列表、形码）。插件绑了 ⌃K 就按插件（keymap-emacs 绑成删到末尾）。
+    if not action and key:ctrl() and not key:alt() and not key:shift() and code == CTRL_K then
+        env.engine:process_key(KeyEvent("Shift+Delete"))
+        return 1
+    end
     if not action and FORMER_EMACS_KEY[(key:ctrl() and "c" or "") .. (key:alt() and "a" or "") .. (key:shift() and "s" or "") .. code] then
         return 1
     end
@@ -1160,15 +1237,7 @@ local function func(key, env)
         end
         return is_focus and 1 or 2
     end
-    -- 用户翻页或移动高亮后，面板显示的是普通列表，按键归列表。
     local seg = ctx.composition:back()
-    if seg.selected_index > 0 then
-        if action == "commit" then
-            ctx:commit()
-            return 1
-        end
-        return 2
-    end
     -- 菜单空时过滤器没有运行，属性里还是上一次的树。
     if seg.menu:prepare(1) == 0 then
         if action == "commit" then
@@ -1177,8 +1246,39 @@ local function func(key, env)
         end
         return 2
     end
-    -- 列表刚打开、还停在第一项时也一样；空格/commit 除外，高亮的就是首选整句，照常由这里上屏。
-    if not is_commit and list_open(ctx) then return 2 end
+    -- 用户翻页或移动高亮后，面板显示的是普通列表：
+    -- 方向键/翻页等归 Rime；数字键和空格选部分词改走 Nova 固定词块，避免 Rime 拆段丢前文（nova-windows#50）。
+    local in_list = seg.selected_index > 0 or list_open(ctx)
+    local is_list_digit = (code >= 0x31 and code <= 0x39) or (action == "select_num" and step >= 1 and step <= 9)
+    if in_list then
+        if is_list_digit then
+            local blocks = parse_tree(tree)
+            local idx = action == "select_num" and step or (code - 0x30)
+            local chosen, alt = menu_choice(env, seg, blocks, idx, ctx.input:sub(seg._start + 1, seg._end))
+            if alt then
+                choose(env, seg, blocks, chosen, alt)
+                return 1
+            end
+            return 2
+        end
+        if seg.selected_index > 0 then
+            if is_commit then
+                local blocks = parse_tree(tree)
+                local input = ctx.input:sub(seg._start + 1, seg._end)
+                local chosen, alt = menu_choice_at(seg, blocks, seg.selected_index, input)
+                if alt and not (seg._start == 0 and (alt.from or chosen.from) == 0 and alt.to == #input) then
+                    choose(env, seg, blocks, chosen, alt)
+                    return 1
+                end
+            end
+            if action == "commit" then
+                ctx:commit()
+                return 1
+            end
+            return 2
+        end
+        if not is_commit then return 2 end
+    end
     if is_commit then
         -- 有打错键的原样字母块（标记 t）：第一次空格不上屏，先把多打、漏打的改法也算出来列成备选；
         -- 再按一次空格原样上屏，见 commit_with_raw_tail。
@@ -1223,6 +1323,16 @@ local function func(key, env)
         local chosen, alt = find_choice(blocks, focus, idx)
         -- ; 没有可选的备选时照常是标点。
         if not alt and code == SEMICOLON and action ~= "select_num" then return 2 end
+        -- 没有这个编号、也没聚焦词块时，数字接在打的字母后面原样留下（邮箱用户名 test123@，nova-windows#40），
+        -- 不再吞掉。有编号时照常选备选。nova_raw_keys 要 nova_quanpin，nova_quanpin 要本模块，只能用到时再 require。
+        if not alt and not focus and action ~= "select_num" and code >= 0x31 and code <= 0x39 then
+            local raw_keys = require("nova_raw_keys")
+            local typed = raw_keys.typed_letters(ctx)
+            if typed then
+                raw_keys.enter_raw(ctx, typed .. string.char(code))
+                return 1
+            end
+        end
         -- 没有这个编号时吞掉，否则选中的是面板上看不到的候选。
         if alt then choose(env, seg, blocks, chosen, alt) end
         return 1
@@ -1234,5 +1344,5 @@ local function func(key, env)
 end
 
 -- events 只给测试用：从 ctx 和词块树组装学词的事件记录，见 nova_learn_policy 的文件头。
-return { init = init, func = func, fini = fini, replace_input = replace_input,
+return { init = init, func = func, fini = fini, replace_input = replace_input, clear_clause = clear_clause,
          events = { commit = commit_event, alternative = alternative_event, replace = replace_event, delete = delete_event } }

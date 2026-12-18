@@ -6,7 +6,7 @@ on:
       version:
         description: Linux release tag, based on the official Nova version
         required: true
-        default: v1.0.6
+        default: v1.0.6.2
         type: string
       mirror_existing:
         description: Mirror an already published Linux Release without issuing a new release
