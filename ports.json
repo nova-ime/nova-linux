@@ -11,6 +11,12 @@
       "status": "available",
       "packages": [
         {
+          "nova_version": "1.0.6.3-beta.14",
+          "architecture": "x86_64",
+          "download_url": "https://github.com/nova-ime/nova-linux/releases/download/v1.0.6.3-beta.14/nova-linux-v1.0.6.3-beta.14-arch-x86_64.tar.gz",
+          "sha256": "4ba0486ceb5333a0726ded2440415eed8f05e3bb09e6de9aadf28597c531ba18"
+        },
+        {
           "nova_version": "1.0.6",
           "architecture": "x86_64",
           "download_url": "https://github.com/nova-ime/nova-linux/releases/download/v1.0.6/nova-linux-v1.0.6-arch-x86_64.tar.gz",
@@ -39,6 +45,12 @@
       "maintainer": "Hikari16665",
       "status": "available",
       "packages": [
+        {
+          "nova_version": "1.0.6.3-beta.14",
+          "architecture": "x86_64",
+          "download_url": "https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14/nova-linux-v1.0.6.3-beta.14-arch-x86_64.tar.gz",
+          "sha256": "4ba0486ceb5333a0726ded2440415eed8f05e3bb09e6de9aadf28597c531ba18"
+        },
         {
           "nova_version": "1.0.6",
           "architecture": "x86_64",

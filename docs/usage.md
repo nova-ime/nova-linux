@@ -1,4 +1,4 @@
-# Nova 星语 Linux 开发版使用说明
+# Nova 星语 Linux 预发布版使用说明
 
 本文对应 `v1.0.6.3-beta.14`。Linux 正式版 `v1.0.6` 的功能范围见[更新记录](../CHANGELOG.md)。从应用菜单或 Fcitx 托盘选择「Nova 星语设置」。默认用户数据目录为 `~/.local/share/fcitx5/nova/`，可在「高级」页打开。
 

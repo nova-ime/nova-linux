@@ -13,11 +13,13 @@
 
 Arch 移植基于 Fcitx 5，使用 Nova 彩色候选窗，CPU 需支持 AVX2。安装和源码构建参见 [Arch 说明](INSTALL.md)。新增移植和更新安装包参见 [目录登记方式](docs/ports.md)。
 
-Ubuntu 和 Debian 的最小实现使用 Fcitx 5 普通候选窗，CI 验证构建、安装升级和 IBus 输入。
+Ubuntu 和 Debian 的最小实现使用 Fcitx 5 普通候选窗。本次已在本地容器中验证两个发行版的构建、安装升级和 IBus 输入。
 
-## 开发版
+## Arch Linux 预发布版
 
-当前 `nova` 分支跟进 [macOS](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.14) 和 [Windows](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.14) 的 `v1.0.6.3-beta.14`。下方安装命令仍指向 Linux 正式版 `v1.0.6`。要试用以下功能，请按[源码构建说明](INSTALL.md)安装开发版。
+[v1.0.6.3-beta.14 安装包与升级说明](https://github.com/nova-ime/nova-linux/releases/tag/v1.0.6.3-beta.14) · [中国大陆镜像安装脚本](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14/install-arch-cn.sh)
+
+本次预发布对应 [macOS](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.14) 和 [Windows](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.14) 的 `v1.0.6.3-beta.14`。下方两条安装命令仍指向 Linux 正式版 `v1.0.6`。
 
 | 功能 | 使用方法 |
 | --- | --- |
