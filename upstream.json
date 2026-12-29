@@ -1,9 +1,13 @@
 {
   "macos": {
-    "tag": "v1.0.6.2",
-    "commit": "4848d272d36acd88a088b41a121bdd535b5a9aa9"
+    "tag": "v1.0.6.3-beta.14",
+    "commit": "d808dbcbd71684c85a46ab9ffbe53f52abd691b1"
+  },
+  "windows": {
+    "tag": "v1.0.6.3-beta.14",
+    "commit": "40faa38d42b3354b0a20b4ebe1348a033f9a59d3"
   },
   "plugins": {
-    "commit": "a3892b249cb8db0fb3f38d04f93fe5b4b74856b5"
+    "commit": "aaa4071bdeb30901f54abfc9b37357dbd89f1abc"
   }
 }

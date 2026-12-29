@@ -2,10 +2,11 @@
 -- 四个动作，每个从一小组预设里选一种：
 --   letter   光标逐个字母移动        plain（←/→，默认）、alt（Option/Alt+←/→）、ctrl（Ctrl+←/→）、shift（Shift+←/→）
 --   syllable 光标按音节跳            plain、alt、ctrl、shift；默认 alt 和 ctrl 都认（Mac 用 Option，Windows 用 Ctrl）
---   focus    换焦点词块（往后/往前） tab（Tab/Shift+Tab，默认）、shift、alt、ctrl、plain
+--   focus    换焦点词块（往后/往前） tab（Tab，只往后，默认）、shift、alt、ctrl、plain
 --   resize   伸缩焦点块（让出/并进） brackets（[ ]，默认）、comma（, .）、shift
 -- 前端（Mac NovaSettings.swift、Windows NovaOptions.h）把选中的预设设成 Rime 选项 kb_<动作>_<预设>，
 -- 同一动作的其余预设设成假；一个都没设时用默认。两个动作不会选到同一组键，前端负责；万一撞了，按上面的顺序先到先得。
+-- Shift+Tab 不归预设管：固定是在焦点块里逐个选字（动作 focus_char，见 nova_tree_keys 的 jump_char），插件绑了它才按插件。
 -- nova_quanpin（全拼、别家双拼的拼音光标）和 nova_tree_keys 都用这里判断按的是哪个动作。
 
 local LEFT, RIGHT = 0xff51, 0xff53
@@ -191,6 +192,8 @@ local pending_punctuation = false
 local sp_mixed = false
 -- 写了 sp_single_letter: true 时，双拼只打一个字母也显示候选（nova_sentences.lua）。
 local sp_single_letter = false
+-- 写了 number_one_commits: true 时，词块树模式下数字键 1 上屏首选（与空格一致），备选编号从 2 起（2-9 对应第 1-8 备选）。
+local number_one_commits = false
 
 local function plugin_id_from_dir(dir)
     local trimmed = dir:gsub("[/\\]+$", "")
@@ -268,6 +271,9 @@ local function load_keys_yaml(path, owner_id)
                             if k == "sp_single_letter" and v == "true" then
                                 sp_single_letter = true
                             end
+                            if k == "number_one_commits" and v == "true" then
+                                number_one_commits = true
+                            end
                             if PRESET_SET[k] and PRESET_SET[k][v] then
                                 if plugin_preset_owners[k] and plugin_preset_owners[k] ~= owner_id then
                                     conflicts[#conflicts + 1] = {
@@ -330,6 +336,7 @@ local function sync(ctx)
     pending_punctuation = false
     sp_mixed = false
     sp_single_letter = false
+    number_one_commits = false
     if dirs == "" then return end
     for dir in dirs:gmatch("[^\r\n]+") do
         if dir ~= "" then
@@ -380,6 +387,7 @@ local function action(key, ctx)
         return binding.action, binding.step, class or "custom"
     end
     if not class then return nil end
+    if class == "tab" and step < 0 then return "focus_char", 1, class end
     for _, name in ipairs(ORDER) do
         if plugin_presets[name] == class then return name, step, class end
     end
@@ -406,10 +414,16 @@ local function single_letter(ctx)
     return sp_single_letter
 end
 
+local function commits_on_one(ctx)
+    sync(ctx)
+    return number_one_commits
+end
+
 return {
     action = action,
     pending_punctuation = punctuation_pending,
     sp_mixed = mixed_shuangpin,
     sp_single_letter = single_letter,
+    number_one_commits = commits_on_one,
     _conflicts = function() return conflicts end,
 }

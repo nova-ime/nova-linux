@@ -201,6 +201,10 @@ void run(Instance &instance) {
     second.press(Key(FcitxKey_space));
     require(second.commits == std::vector<std::string>{"你好", "你好"},
             "Live switch to Xiaohe double pinyin failed");
+    second.type("woysgithub");
+    require(second.inputPanel().clientPreedit().toString() == "我用github",
+            "Mixed English at the end of a Xiaohe sentence failed");
+    second.press(Key(FcitxKey_Escape));
     std::filesystem::remove(settings);
     second.type("nihao");
     second.press(Key(FcitxKey_space));
@@ -270,6 +274,69 @@ void run(Instance &instance) {
                 "The punctuation plugin did not commit the prefix with the current clause");
         std::filesystem::remove(settings);
         std::filesystem::remove(data / "nova/plugin_settings/symbols.tsv");
+
+        const auto keymap = data / "nova/one";
+        std::filesystem::create_directories(keymap);
+        std::ofstream(keymap / "keys.yaml") << "number_one_commits: true\n";
+        {
+            std::ofstream config(settings);
+            config << "layout: quanpin\nproperties:\n  nova_keymap_dirs: " << keymap.string()
+                   << "/\n  nova_hooks: " << (path / "mode-switch").string() << "/\n";
+        }
+        second.type("nihao");
+        tree = engine->call<INova::content>(&second);
+        require(tree && tree->alt_label_start == 2, "The keymap did not move alternative labels to 2");
+        second.press(Key(FcitxKey_1));
+        require(second.commits.size() == 2 && second.commits.back() == "你好",
+                "number_one_commits did not accept the first candidate");
+        std::filesystem::create_directories(data / "nova/plugin_data");
+        second.press(Key(FcitxKey_F, KeyStates{KeyState::Ctrl, KeyState::Shift}));
+        second.type("ruanjian");
+        require(second.inputPanel().clientPreedit().toString() == "軟件",
+                "Traditional output was not reflected in the inline preview");
+        candidates = second.inputPanel().candidateList().get();
+        require(candidates && candidates->candidate(0).text().toString() == "軟件",
+                "Traditional output was not reflected in the standard panel");
+        second.press(Key(FcitxKey_space));
+        require(second.commits.back() == "軟件", "Traditional output was not committed");
+        {
+            std::ofstream config(settings);
+            config << "layout: quanpin\nproperties:\n  nova_aux_scheme: zrm\n  nova_hooks: |\n";
+            for (const auto *id : {"component-lookup", "english-complete", "aux-code-hint"}) {
+                config << "    " << (path / id).string() << "/\n";
+            }
+        }
+        second.type("ruanjian");
+        require(second.inputPanel().clientPreedit().toString() == "软件",
+                "Unloading mode-switch left traditional output active");
+        second.press(Key(FcitxKey_Escape));
+        auto hasAlternative = [&](std::string_view word) {
+            const auto content = engine->call<INova::content>(&second);
+            if (!content) {
+                return false;
+            }
+            for (int i = 0; i < content->block_count; ++i) {
+                const auto &item = content->blocks[i];
+                for (int j = 0; j < item.alt_count; ++j) {
+                    if (item.alts[j].text == word) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        second.type("huohuohuohuo");
+        require(hasAlternative("燚"), "Component lookup did not add 燚");
+        second.press(Key(FcitxKey_Escape));
+        second.type("pyth");
+        require(hasAlternative("python"), "English prefix completion did not add python");
+        second.press(Key(FcitxKey_Escape));
+        second.type("ni");
+        second.press(Key(FcitxKey_Tab));
+        tree = engine->call<INova::content>(&second);
+        require(tree && tree->annotations && *tree->annotations, "Missing auxiliary code annotation");
+        second.press(Key(FcitxKey_Escape));
+        std::filesystem::remove(settings);
         std::cout << "Market Wubi, date, slash-prefixed symbol and pending punctuation checks passed.\n";
     }
 

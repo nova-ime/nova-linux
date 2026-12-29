@@ -127,7 +127,8 @@ function M.resolve(ctx)
     -- 这时 id 照旧往下找，但不再转码。
     local stopped = false
     local id = ctx:get_property("nova_layout") or ""
-    if id ~= "" and id ~= "quanpin" then
+    -- The Linux frontend explicitly marks a user-installed replacement for zrm.
+    if id ~= "" and id ~= "quanpin" and (id ~= "zrm" or ctx:get_property("nova_layout_override") == "1") then
         if M.load(id, gen, ctx:get_property("nova_layout_dir")) then return result(id, "shuangpin", true) end
         stopped = true
     end

@@ -2,8 +2,8 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tag=${1:-}
-if [[ $# != 2 || ! "$tag" =~ ^v[0-9]+(\.[0-9]+){2,3}(-rc\.[1-9][0-9]*)?$ || $(uname -m) != x86_64 ]]; then
-    printf 'Usage: %s vX.Y.Z[.W][-rc.N] OUTPUT_DIRECTORY (x86_64)\n' "$0" >&2
+if [[ $# != 2 || ! "$tag" =~ ^v[0-9]+(\.[0-9]+){2,3}(-(beta|rc)\.[1-9][0-9]*)?$ || $(uname -m) != x86_64 ]]; then
+    printf 'Usage: %s vX.Y.Z[.W][-beta.N|-rc.N] OUTPUT_DIRECTORY (x86_64)\n' "$0" >&2
     exit 2
 fi
 

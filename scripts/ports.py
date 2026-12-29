@@ -10,7 +10,7 @@ import re
 from urllib.parse import urlsplit
 
 INDEX = Path(__file__).resolve().parents[1] / "ports.json"
-VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){2,3}(?:-rc\.[1-9][0-9]*)?")
+VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){2,3}(?:-(?:beta|rc)\.[1-9][0-9]*)?")
 ARCHIVE = re.compile(rf"nova-linux-v({VERSION.pattern})-arch-x86_64\.tar\.gz")
 
 

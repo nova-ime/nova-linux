@@ -5,7 +5,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 version=${1:-}
 directory=${2:-}
 archive="nova-linux-$version-arch-x86_64.tar.gz"
-if [[ $# != 2 || ! "$version" =~ ^v[0-9]+(\.[0-9]+){2,3}(-rc\.[1-9][0-9]*)?$ || ! -s "$directory/$archive" ]]; then
+if [[ $# != 2 || ! "$version" =~ ^v[0-9]+(\.[0-9]+){2,3}(-(beta|rc)\.[1-9][0-9]*)?$ || ! -s "$directory/$archive" ]]; then
     printf 'Usage: %s RELEASE_TAG ASSET_DIRECTORY\n' "$0" >&2
     exit 2
 fi

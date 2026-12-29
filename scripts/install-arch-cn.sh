@@ -3,7 +3,7 @@ set -euo pipefail
 
 version='@NOVA_RELEASE_TAG@'
 mirror='@NOVA_MIRROR_RELEASE_URL@'
-if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+){2,3}(-rc\.[1-9][0-9]*)?$ || "$mirror" != https://* ]]; then
+if [[ ! "$version" =~ ^v[0-9]+(\.[0-9]+){2,3}(-(beta|rc)\.[1-9][0-9]*)?$ || "$mirror" != https://* ]]; then
     printf 'Download the versioned install-arch-cn.sh from the China mirror link in the Release notes.\n' >&2
     exit 2
 fi

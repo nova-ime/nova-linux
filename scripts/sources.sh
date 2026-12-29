@@ -34,6 +34,12 @@ pin fcitx5 fcitx/fcitx5 27cca6e0239938b2d53937061d0980c087856b22
 
 nova_patch="$root/nova-lm/librime-nova.patch"
 if ! git -C "$deps/librime" apply --reverse --check "$nova_patch" 2>/dev/null; then
+    # Only retire the exact patch from v1.0.6.2. Preserve unrelated edits in a local checkout.
+    previous=$(git -C "$deps/librime" diff --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ | sha256sum)
+    if [[ ${previous%% *} == b9c5c5bdb0c5a78e5dabc676133ed2a7f8698866aba378230364f79489e66065 ]]; then
+        git -C "$deps/librime" diff --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ |
+            git -C "$deps/librime" apply -R
+    fi
     git -C "$deps/librime" apply "$nova_patch"
 fi
 lua_patch="$root/nova-lm/librime-lua-gc.patch"

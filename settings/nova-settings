@@ -15,7 +15,8 @@ from threading import Thread
 
 import market
 from novaplugin import compare_versions, parse_finite_num
-from store import LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store, model_role, setting_choices
+from store import (FUZZY_PAIRS, LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store,
+                   model_role, setting_choices, setting_specs)
 
 APP_ID = "org.novaime.Settings"
 SITE = "https://github.com/nova-ime/nova-linux"
@@ -200,7 +201,30 @@ class Settings(Gtk.Application):
             ranges = {str(count): f"最近 {count} 个字" for count in (2, 3, 4, 6)}
             self.choose(panel, "自动改字范围", ranges, str(self.config.get("auto_fix_chars", 2)),
                         lambda value: self.set_value("auto_fix_chars", int(value)))
-        panel.append(label("单按 Shift 切换中英文。方言模糊音和自定义键位可在插件页启用。", "dim-label"))
+        panel.append(label("模糊音", "heading"))
+        panel.append(label("适用于全拼和双拼。只勾选需要的读音组合。", "dim-label"))
+        grid = Gtk.Grid(column_spacing=20, row_spacing=8, column_homogeneous=True)
+        for i, pair in enumerate(FUZZY_PAIRS):
+            control = Gtk.CheckButton(label=pair.replace("-", " ↔ "),
+                                      active=self.config.get("fuzzy", {}).get(pair, False))
+            control.connect("toggled", lambda w, pair=pair: self.set_fuzzy(pair, w.get_active()))
+            grid.attach(control, i % 3, i // 3, 1, 1)
+        panel.append(grid)
+        extra = [p for p in self.plugins.values() if p.type == "algebra" and not self.migrated(p)]
+        for plugin in extra[:8]:
+            control = Gtk.CheckButton(label=plugin.manifest["name"], active=self.store.enabled(self.config, plugin))
+            control.connect("toggled", lambda w, pid=plugin.id: self.task(
+                lambda: self.store.change_plugin(pid, w.get_active())))
+            panel.append(control)
+
+    def migrated(self, plugin):
+        return self.config.get("migrated_fuzzy", {}).get(plugin.id) == plugin.path.name
+
+    def set_fuzzy(self, pair, enabled):
+        def save():
+            with self.store.edit() as config:
+                config.setdefault("fuzzy", {})[pair] = enabled
+        self.task(save)
 
     def look_page(self, panel):
         panel.append(label("候选窗外观", "title-2"))
@@ -277,7 +301,9 @@ class Settings(Gtk.Application):
             row.append(description)
             switch = Gtk.Switch(active=self.store.enabled(self.config, plugin), valign=Gtk.Align.CENTER)
             switch.update_property([Gtk.AccessibleProperty.LABEL], [plugin.manifest["name"]])
-            switch.set_sensitive(plugin.id not in active)
+            if self.migrated(plugin):
+                description.append(label("已迁移到「选项 → 模糊音」，可移除旧插件。", "dim-label"))
+            switch.set_sensitive(plugin.id not in active and not self.migrated(plugin))
             switch.connect("notify::active",
                            lambda widget, _, pid=plugin.id: self.task(
                                lambda: self.store.change_plugin(pid, widget.get_active())))
@@ -345,7 +371,7 @@ class Settings(Gtk.Application):
 
     def plugin_controls(self, panel, plugin):
         values = self.store.plugin_settings(plugin)
-        for key, spec in plugin.manifest.get("settings", {}).items():
+        for key, spec in setting_specs(plugin).items():
             title = spec["label"]
             value = values[key]
             kind = spec["type"]
@@ -440,11 +466,17 @@ class Settings(Gtk.Application):
     def help_page(self, panel):
         panel.append(label("使用说明", "title-2"))
         panel.append(label("空格上屏首选，数字键选择候选，单按 Shift 切换中英文。"))
-        panel.append(label("Tab 切换词块，方向键移动光标，Page Up 和 Page Down 翻页。"))
+        panel.append(label("Tab 切换词块，Shift+Tab 逐字选字，方向键移动光标，Page Up 和 Page Down 翻页。"))
         panel.append(Gtk.LinkButton.new_with_label(f"{SITE}/blob/nova/docs/compatibility.md", "桌面和应用兼容性"))
 
     def advanced_page(self, panel):
         panel.append(label("数据和配置", "title-2"))
+        phrases = Gtk.CheckButton(label="自定义短语排在常用字后（作为备选）",
+                                  active=self.config.get("phrases_as_alts", False))
+        phrases.connect("toggled", lambda w: self.set_value("phrases_as_alts", w.get_active()))
+        panel.append(phrases)
+        panel.append(label("nova_phrases.txt 第三列可用 top 置顶或 alt 设为备选。"
+                           "Shift+Delete 或 Ctrl+K 屏蔽的插件词条保存在 nova_dict_blocked.txt。", "dim-label"))
         panel.append(label(str(self.store.user), "dim-label"))
         actions = box()
         actions.append(button("打开数据目录", self.open_data))

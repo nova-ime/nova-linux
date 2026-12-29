@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(nova-linux VERSION 1.0.6.2 LANGUAGES C CXX)
+project(nova-linux VERSION 1.0.6.3 LANGUAGES C CXX)
 
 include(CTest)
 find_package(Fcitx5Core 5.1.12 REQUIRED)
@@ -29,12 +29,16 @@ add_subdirectory("${NOVA_DEPS}/librime" librime EXCLUDE_FROM_ALL)
 add_library(nova-layout STATIC
     "${NOVA_UI}/src/model.cc"
     "${NOVA_UI}/src/layout.cc"
-    "${NOVA_UI}/src/theme.cc")
+    "${NOVA_UI}/src/theme.cc"
+    "${NOVA_UI}/src/skin_plan.cc")
 target_include_directories(nova-layout PUBLIC "${NOVA_UI}/include")
 target_compile_options(nova-layout PRIVATE -ffp-contract=off)
 
 add_library(nova-rime STATIC sources/rime-runtime.cpp)
-target_compile_definitions(nova-rime PRIVATE NOVA_VERSION="${PROJECT_VERSION}")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/upstream.json" NOVA_UPSTREAM)
+string(JSON NOVA_RELEASE GET "${NOVA_UPSTREAM}" macos tag)
+string(REGEX REPLACE "^v" "" NOVA_RELEASE "${NOVA_RELEASE}")
+target_compile_definitions(nova-rime PRIVATE NOVA_VERSION="${NOVA_RELEASE}")
 target_link_libraries(nova-rime PRIVATE rime-static)
 target_include_directories(nova-rime PUBLIC sources "${NOVA_DEPS}/librime/src")
 

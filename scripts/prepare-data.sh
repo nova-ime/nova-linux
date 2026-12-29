@@ -55,7 +55,12 @@ cp -R -- "$root/nova-schema/." "$stage/"
 cp -R -- "$root/plugins/." "$stage/plugins/"
 for scheme in zrm flypy moqi; do
     plugin="$stage/plugins/aux-$scheme"
-    cp -- "$downloads/aux-$scheme.tsv" "$plugin/codes.tsv"
+    fixes="$root/scripts/wanxiang/aux_fixes/$scheme.tsv"
+    if [[ -f "$fixes" ]]; then
+        python3 -IB "$root/scripts/wanxiang/aux_tables.py" fix "$downloads/aux-$scheme.tsv" "$fixes" "$plugin/codes.tsv"
+    else
+        cp -- "$downloads/aux-$scheme.tsv" "$plugin/codes.tsv"
+    fi
     python3 -IB "$root/settings/novaplugin.py" seal "$plugin"
 done
 cp -- "$root/.deps/rime-prelude/"{key_bindings,punctuation}.yaml "$stage/"

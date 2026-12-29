@@ -26,6 +26,8 @@ OPTIONS = {
     "english": ("中英混输", True),
     "inline_candidate": ("在输入框中显示首选", True),
 }
+FUZZY_PAIRS = ("z-zh", "c-ch", "s-sh", "an-ang", "en-eng", "in-ing",
+               "ian-iang", "uan-uang", "n-l", "f-h", "r-l")
 TYPES = {
     "shuangpin": "双拼", "table": "形码", "aux": "辅助码", "dict": "词库",
     "theme": "主题", "keymap": "键位", "phrase": "短语", "algebra": "拼写规则", "punct": "符号与标点",
@@ -97,6 +99,35 @@ def read_package(path):
     if errors or manifest is None:
         raise ValueError("\n".join(errors or ["缺少 manifest.yaml。"]))
     return files, manifest
+
+
+def builtin_fuzzy_pairs(path):
+    """Only migrate algebra plugins fully expressible by the built-in switches."""
+    pairs = set()
+    try:
+        lines = (path / "rules.tsv").read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return set()
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) not in (3, 4) or (len(fields) == 4 and fields[3] != "1"):
+            return set()
+        kind, left, right = fields[:3]
+        pair = f"{left}-{right}"
+        if pair not in FUZZY_PAIRS:
+            pair = f"{right}-{left}"
+        if pair not in FUZZY_PAIRS or kind != ("final" if pair[0] in "aeiu" else "initial"):
+            return set()
+        pairs.add(pair)
+    return pairs
+
+
+def setting_specs(plugin):
+    if plugin.type == "dict" and plugin.manifest.get("lang") != "en":
+        return {"boost": {"type": "bool", "label": "优先出词", "default": "false"}}
+    return plugin.manifest.get("settings", {})
 
 
 def model_role(plugin):
@@ -298,8 +329,14 @@ class Store:
                               nova_layout_override="1" if layout.imported else "")
         elif config.get("layout") != "quanpin":
             config["layout"] = "quanpin"
+        replaced = config.get("migrated_fuzzy", {})
         for kind, prop in PROPERTIES.items():
-            properties[prop] = "\n".join(self.plugin_dir(p) for p in enabled.values() if p.type == kind)
+            properties[prop] = "\n".join(
+                self.plugin_dir(p) for p in enabled.values() if p.type == kind and
+                not (kind == "algebra" and replaced.get(p.id) == p.path.name))
+        properties["nova_fuzzy"] = ",".join(pair for pair in FUZZY_PAIRS if config.get("fuzzy", {}).get(pair))
+        properties["nova_phrases_mode"] = "alt" if config.get("phrases_as_alts") else "top"
+        properties["nova_aux_scheme"] = config.get("aux", "aux-zrm").removeprefix("aux-")
         properties.update(self.model_properties(config, enabled))
         if properties["nova_hooks"]:
             for directory in ("plugin_data", "plugin_settings"):
@@ -356,21 +393,25 @@ class Store:
             config["theme"] = "custom"
 
     def plugin_settings(self, plugin):
-        specs = plugin.manifest.get("settings", {})
+        specs = setting_specs(plugin)
         values = {key: spec["default"] for key, spec in specs.items()}
         path = self.user / "plugin_settings" / f"{plugin.id}.tsv"
         try:
+            saved = {}
             for line in path.read_text(encoding="utf-8").splitlines():
                 key, sep, value = line.partition("\t")
-                if sep and key in specs:
-                    values[key] = value
+                if sep:
+                    saved[key] = value
+            if "boost" in specs and saved.get("priority") == "boost":
+                values["boost"] = "true"
+            values.update((key, saved[key]) for key in specs if key in saved)
         except FileNotFoundError:
             pass
         return values
 
     def set_plugin_setting(self, plugin, key, value):
         with self.edit():
-            spec = plugin.manifest.get("settings", {}).get(key, {})
+            spec = setting_specs(plugin).get(key, {})
             if not spec or any(char in value for char in "\t\r\n"):
                 raise ValueError("无效的插件设置。")
             kind = spec["type"]
@@ -519,6 +560,18 @@ class Store:
                 snapshot(self.user / "plugins" / pid, fingerprint, populate)
                 config.setdefault("imported", {})[pid] = fingerprint
 
+            if "migrated_fuzzy" not in config:
+                # Keep the old files and enable state for a downgrade. Track the
+                # exact version so a later update with custom rules still loads.
+                replaced = config["migrated_fuzzy"] = {}
+                for plugin in plugins.values():
+                    if plugin.type != "algebra" or not self.enabled(config, plugin):
+                        continue
+                    pairs = builtin_fuzzy_pairs(plugin.path)
+                    if pairs:
+                        replaced[plugin.id] = plugin.path.name
+                        for pair in pairs:
+                            config.setdefault("fuzzy", {}).setdefault(pair, True)
             for key in ("sp_abbrev", "last_alts", "quanpin_partial"):
                 config.get("options", {}).pop(key, None)
             config.pop("overview", None)
@@ -542,6 +595,7 @@ class Store:
                 if not plugin.imported:
                     raise ValueError("内置插件无法删除。")
                 config["imported"].pop(pid)
+                config.get("migrated_fuzzy", {}).pop(pid, None)
                 overrides.pop(pid, None)
             else:
                 overrides[pid] = enabled

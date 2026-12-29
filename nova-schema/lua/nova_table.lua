@@ -473,6 +473,8 @@ function M.keys(key, env)
 
     -- 支持 keymap 插件自定义动作（中英/标点/全角切换、上屏、焦点切换、选字、删词、Home/End、循环备选、翻页），在形码模式下全部生效。
     local hk_act, hk_step = hotkeys.action(key, ctx)
+    -- 形码的词块按码长切，不逐字选：Shift+Tab 仍是上一个词块。
+    if hk_act == "focus_char" then hk_act, hk_step = "focus", -1 end
     if hk_act == "toggle_ascii" and (ctx:is_composing() or idle_toggle_allowed(key)) then
         ctx:set_option("ascii_mode", not ctx:get_option("ascii_mode"))
         return 1
@@ -669,7 +671,12 @@ function M.keys(key, env)
         local groups = blocks(st, raw)
         if groups and #groups == 1 and not groups[1].literal and #groups[1].choices > 1 then
             local b = groups[1]
-            local selected = b.choices[k - 48 + 1]
+            local one_commits = hotkeys.number_one_commits(ctx) or ctx:get_property("nova_alt_label_start") == "2"
+            if one_commits and k == 49 then
+                ctx:commit()
+                return 1
+            end
+            local selected = b.choices[one_commits and (k - 48) or (k - 48 + 1)]
             if selected then
                 local id_key = b.code .. "\t" .. selected.text
                 st.learned[id_key] = (st.learned[id_key] or 0) + 1
@@ -781,6 +788,7 @@ function M.func(input, seg, env)
     local tree = build_tree(groups, paths[1].words, chosen, focus)
     ctx:set_property("nova_tree", tree)
     ctx:set_property("nova_tree_input", ctx.input)
+    ctx:set_property("nova_alt_label_start", hotkeys.number_one_commits(ctx) and "2" or "")
 
     if focus > 0 and groups[focus] then
         ctx:set_property("nova_table_words", "")

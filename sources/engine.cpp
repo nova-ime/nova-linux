@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cctype>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -31,6 +33,7 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx/statusarea.h>
+#include <fcitx/surroundingtext.h>
 #include <nova_ui_rime.h>
 #include <yaml-cpp/yaml.h>
 
@@ -56,6 +59,45 @@ std::filesystem::path userData() {
            "nova";
 }
 
+bool privateApp(std::string program) {
+    program = std::filesystem::path(program).filename().string();
+    std::transform(program.begin(), program.end(), program.begin(),
+                   [](unsigned char c) { return std::tolower(c); });
+    static constexpr std::string_view managers[] = {
+        "1password", "com.1password.1password", "bitwarden", "com.bitwarden.desktop",
+        "keepass", "keepass2", "keepassxc", "org.keepassxc.keepassxc",
+        "org.gnome.world.secrets", "seahorse", "kwalletmanager5", "kwalletmanager"};
+    return std::find(std::begin(managers), std::end(managers), program) != std::end(managers);
+}
+
+// Conversion belongs at the display boundary. Rime converts commits itself and
+// retains simplified text for ranking, learning and continuation of a clause.
+std::string outputText(RimeApi &api, RimeSessionId session, const char *raw) {
+    std::unique_ptr<char, decltype(&std::free)> text(
+        nova_ui_rime_output(&api, session, raw), std::free);
+    return text ? text.get() : (raw ? raw : "");
+}
+
+void syncSurrounding(RimeApi &api, RimeSessionId session, InputContext *ic) {
+    if (!ic->capabilityFlags().test(CapabilityFlag::SurroundingText) || privateApp(ic->program())) {
+        return;
+    }
+    const auto &around = ic->surroundingText();
+    if (!around.isValid()) {
+        return;
+    }
+    const auto cursor = std::min(around.cursor(), around.anchor());
+    if (!cursor) {
+        api.set_property(session, "nova_lm_surrounding", "-");
+        return;
+    }
+    const auto &text = around.text();
+    const auto begin = cursor > 500 ? cursor - 500 : 0;
+    std::string prefix = begin ? "\x1e" : "";
+    prefix.append(utf8::nextNChar(text.begin(), begin), utf8::nextNChar(text.begin(), cursor));
+    api.set_property(session, "nova_lm_surrounding", prefix.c_str());
+}
+
 class State final : public InputContextProperty {
 public:
     explicit State(RimeApi &api) : api_(api) {}
@@ -79,8 +121,8 @@ class Nova;
 
 class Candidate final : public CandidateWord {
 public:
-    Candidate(Nova &engine, const RimeCandidate &candidate, int index)
-        : CandidateWord(Text(candidate.text)), engine_(engine), index_(index) {
+    Candidate(Nova &engine, const RimeCandidate &candidate, int index, std::string text)
+        : CandidateWord(Text(text)), engine_(engine), index_(index) {
         if (candidate.comment) {
             setComment(Text(candidate.comment));
         }
@@ -108,13 +150,16 @@ std::string candidateLabel(const RimeContext &context, int index) {
 
 class CandidatePage final : public CandidateList, public PageableCandidateList {
 public:
-    CandidatePage(Nova &engine, InputContext *ic, const RimeContext &context)
+    CandidatePage(Nova &engine, InputContext *ic, const RimeContext &context,
+                  RimeApi &api, RimeSessionId session)
         : engine_(engine), ic_(ic), page_(context.menu.page_no),
           last_(context.menu.is_last_page),
           cursor_(context.menu.highlighted_candidate_index) {
         setPageable(this);
         for (int i = 0; i < context.menu.num_candidates; ++i) {
-            words_.push_back(std::make_unique<Candidate>(engine, context.menu.candidates[i], i));
+            const auto &candidate = context.menu.candidates[i];
+            words_.push_back(std::make_unique<Candidate>(
+                engine, candidate, i, outputText(api, session, candidate.text)));
             labels_.emplace_back(candidateLabel(context, i) + " ");
         }
     }
@@ -264,6 +309,14 @@ public:
             mask |= rimeReleaseMask;
         }
 
+        if (!event.isRelease() && !api_.get_option(session, "ascii_mode") &&
+            event.rawKey().sym() >= FcitxKey_a && event.rawKey().sym() <= FcitxKey_z &&
+            !states.testAny(KeyStates{KeyState::Ctrl, KeyState::Mod1, KeyState::Super})) {
+            const auto *input = api_.get_input(session);
+            if (!input || !*input) {
+                syncSurrounding(api_, session, ic);
+            }
+        }
         const bool wasAscii = api_.get_option(session, "ascii_mode");
         if (api_.process_key(session, event.rawKey().sym(), mask)) {
             event.filterAndAccept();
@@ -434,6 +487,7 @@ private:
             api_.set_option(session, "sogou", False);
             const bool stockZrm = layout == "zrm" && (!quanpin || property("nova_layout_override").empty());
             api_.set_option(session, "zrm", stockZrm);
+            api_.set_property(session, "nova_layout_override", layout == "zrm" && !stockZrm ? "1" : "");
             api_.set_option(session, "quanpin", layout == "quanpin");
             api_.set_property(session, "nova_layout", layout.c_str());
             api_.set_property(session, "nova_layout_type",
@@ -443,12 +497,14 @@ private:
             // An empty model property makes nova-lm fall back to the bundled Nova-1.
             for (const auto *name : {"nova_dicts", "nova_keymap_dirs", "nova_phrases_dirs",
                                      "nova_algebra_dirs", "nova_punct_dirs", "nova_hooks",
+                                     "nova_fuzzy", "nova_phrases_mode", "nova_aux_scheme",
                                      "nova_lm_model", "nova_lm_tau", "nova_lm_repick_tau",
                                      "nova_lm_reranker", "nova_lm_reranker_weight"}) {
                 api_.set_property(session, name, property(name).c_str());
             }
             api_.set_property(session, "nova_user_lua_dir", userData().c_str());
             api_.set_property(session, "nova_lm_app", ic->program().c_str());
+            api_.set_property(session, "nova_learn_off", privateApp(ic->program()) ? "1" : "");
             api_.set_property(session, "nova_plugins_gen", std::to_string(settingsRevision_).c_str());
             api_.set_property(session, "nova_overview_mode", "auto");
             api_.set_property(session, "nova_lm_input_style", setting("input_style", "").c_str());
@@ -505,22 +561,23 @@ private:
             current.content = makeContent(api_, session, context);
             if (context.composition.length && context.composition.preedit) {
                 const auto &composition = context.composition;
-                const std::string raw(composition.preedit);
+                const auto raw = outputText(api_, session, composition.preedit);
                 panel.setPreedit(Text(raw));
                 if (ic->capabilityFlags().test(CapabilityFlag::Preedit)) {
                     const char *preview = options("inline_candidate").value_or(true)
                                               ? context.commit_text_preview : nullptr;
-                    if (!preview || !*preview) {
-                        preview = raw.c_str();
+                    auto display = preview && *preview ? outputText(api_, session, preview) : raw;
+                    if (preview && *preview && utf8::length(display) != utf8::length(std::string_view(preview))) {
+                        display = preview;
                     }
-                    Text client(preview, TextFormatFlag::Underline);
+                    Text client(display, TextFormatFlag::Underline);
                     // Keep the popup anchored at the start of the composition.
                     client.setCursor(0);
                     panel.setClientPreedit(client);
                 }
             }
             if (context.menu.num_candidates > 0) {
-                panel.setCandidateList(std::make_unique<CandidatePage>(*this, ic, context));
+                panel.setCandidateList(std::make_unique<CandidatePage>(*this, ic, context, api_, session));
             }
             api_.free_context(&context);
         }

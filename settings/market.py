@@ -73,6 +73,10 @@ def parse_registry(data, base):
     for item in registry.get("plugins", []):
         if not isinstance(item, dict):
             continue
+        replaced = item.get("replaced_in_nova")
+        if isinstance(replaced, str) and replaced and novaplugin.compare_versions(
+                novaplugin.NOVA_VERSION, replaced) >= 0:
+            continue
         pid = str(item.get("id", ""))
         sha = str(item.get("sha256", "")).lower()
         if not novaplugin.ID_RE.fullmatch(pid) or not re.fullmatch(r"[0-9a-f]{64}", sha):

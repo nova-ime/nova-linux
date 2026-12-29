@@ -24,7 +24,7 @@
 // is then used only by the reranker's Stage-1 reference sentence). On eval0 (1435 sentences) this takes sentences right typed through
 // from 81.25% to 83.48%, and key by key from 78.75% to 80.42%. The sentence's last block, when it is a
 // real lexicon word, still stays against an out-of-lexicon rewriting (the beam can stitch scatter such as
-// 鬼当 before 按钮 is typed) unless the model is nearly sure: its share is below `tail_release_conf`
+// 在说 for 再说 after 你, before 一遍 is typed) unless the model is nearly sure: its share is below `tail_release_conf`
 // (0.02) and the rewriting's share above `tail_release_alt` (0.85); 归档 after 把 (0.058 against 0.713)
 // stays. 的/地/得 keep the decision below, frozen blocks stay unless NOVA_REPICK_FROZEN. Blocks nova_sentences froze (s flag) and blocks the
 // user chose stay as they are, and so do blocks whose text the user picked before (w flag, nova_picked.lua:
@@ -62,6 +62,14 @@
 // same with six. Of the 32 changes against a label, 24 are the set writing 的 for 地/得.
 // A `de` that is the last syllable stays out of 地/得: they attach to the word after them, and of
 // the 5 sentences ending so in the replay, 4 were wrong.
+// The comparison is made inside the best-scoring candidate sentence that keeps the pinned blocks (with the
+// decoder's 的/地/得 at the open places), not inside the decoder's own sentence: with fuzzy pinyin the decoder
+// spells every syllable by its exact reading, so for 之前的进程 typed zi qian de jin cen it judged 的 against
+// 得 inside 自谦得紧参, and in 我自得死 (for 我指的是) or 训练货品测的间隙 (for 训练或评测的间隙) the nonsense
+// around the place picked 得. The other candidate sentences get their 的/地/得 variants too, so that sentence is
+// scored with each of them. Real 小鹤 + fuzzy typing, 209 sentences with the run6 model: the 的/地/得 place became
+// right in 6 sentences and wrong in none, sentences right 190 -> 194; nova-eval sentences with a `de` typed exactly
+// (332, built-in model): 241 -> 254 right (14 fixed, 1 broken), 得 134 -> 147 of 168 places, 的 235 -> 240 of 245.
 // Further back the character of the last key stays, so text the user has typed past does not
 // change (and a pick, which decodes what follows it again, cannot turn a 的 that was right into 得).
 // Typing the 6486 sentences key by key: 得 right at 73.9 -> 79.4% of its places, 的 97.6 -> 97.8%;
@@ -1334,7 +1342,9 @@ class NovaLmFilter : public rime::Filter {
       history_.erase(0, keep_from);
       last_commit_time_ = history_.empty() ? std::chrono::steady_clock::time_point{} : now;
       undo_.history_after = history_;
-      if (personal_memory_ || copy_bias_) {
+      // nova_learn_off=1 (set by the frontend in secure fields and password managers): learn nothing from this commit.
+      const bool learn_off = ctx->get_property("nova_learn_off") == "1";
+      if (!learn_off && (personal_memory_ || copy_bias_)) {
         u32string clean_commit;
         vector<bool> clean_chosen;
         clean_commit.reserve(text.size());
@@ -1421,6 +1431,8 @@ class NovaLmFilter : public rime::Filter {
     }
     if (string app = ctx->get_property("nova_lm_app"); !app.empty() && app != app_id_) {
       app_id_ = std::move(app);
+      // Per-app personal memory (personal_memory_apps.tsv) adds to the bonus only in the app it was learned in.
+      if (personal_memory_ && !app_mem_.empty()) rebuild_mem_index();
     }
     auto m = ready();
     if (!m) {
@@ -2931,6 +2943,15 @@ class NovaLmFilter : public rime::Filter {
     return true;
   }
 
+  // A single Han character can merge with the first word of a continuation.
+  // Only the dense, unconditioned BPE path has a reusable pre-context node.
+  bool short_bpe_prefix(const Model &m, const vector<int> &ids) const {
+    return m.bpe_v3 && !m.lm.is_hybrid() && !m.lm.has_pinyin_cond() &&
+           pending_u32_.empty() && history_.size() == 1 &&
+           history_[0] >= 0x4e00 && history_[0] <= 0x9fff &&
+           ids.size() == m.nl_toks.size() + 2;
+  }
+
   // Valid root + trailing context (+ optional pinyin-conditioned lookahead prefix); reserve 128 positions for candidates.
   void prepare(Model &m, const vector<string> *pinyin_keys = nullptr) {
     vector<int> want{m.cls};
@@ -2982,7 +3003,10 @@ class NovaLmFilter : public rime::Filter {
       parent = m.lm.add(parent, t);
       if (parent < 0) throw std::runtime_error("context exceeds model capacity");
     }
-    m.lm.flush(true);  // only final context node logits are needed!
+    // A pending prefix may later become committed history with identical
+    // token IDs. The context cache above must retain the same logits either way.
+    const bool keep_prefix = m.bpe_v3 && want.size() == m.nl_toks.size() + 2;
+    m.lm.flush(!keep_prefix);
     m.owner = this;
     context_ = want;
     tail_ = parent;
@@ -3044,8 +3068,52 @@ class NovaLmFilter : public rime::Filter {
     return (rime::Service::instance().deployer().user_data_dir / "nova_lm" / "personal_memory.tsv").string();
   }
 
+  static string personal_memory_apps_path() {
+    return (rime::Service::instance().deployer().user_data_dir / "nova_lm" / "personal_memory_apps.tsv").string();
+  }
+
+  // app_mem_ key: the app id (nova_lm_app), a tab, the word.
+  u32string app_key(const u32string &w) const { return decode(app_id_) + U'\t' + w; }
+
+  void load_personal_memory_apps() {
+    app_mem_.clear();
+    std::ifstream in(personal_memory_apps_path());
+    if (!in) return;
+    const int64_t today = current_day();
+    string line;
+    while (std::getline(in, line)) {
+      if (line.empty() || line[0] == '#') continue;
+      auto f = split(line, '\t');
+      if (f.size() < 4 || f[0].empty()) continue;
+      u32string w = decode(f[1]);
+      if (w.size() < 2 || w.size() > 4) continue;
+      float cnt = strtof(f[2].c_str(), nullptr);
+      int64_t day = strtoll(f[3].c_str(), nullptr, 10);
+      if (cnt <= 0.f) continue;
+      double age = std::max<double>(0.0, (double)(today - day));
+      float decayed = cnt * (float)std::exp(-age / 30.0);
+      if (decayed >= 0.25f) app_mem_[decode(f[0]) + U'\t' + w] = {decayed, today};
+    }
+  }
+
+  void save_personal_memory_apps() {
+    string tmp = personal_memory_apps_path() + ".tmp";
+    std::ofstream out(tmp, std::ios::trunc);
+    if (!out) return;
+    out << "# Nova per-app personal memory (app\\tword\\tcount\\tday)\n";
+    for (const auto &[k, e] : app_mem_) {
+      size_t tab = k.find(U'\t');
+      if (tab == u32string::npos || e.count < 0.25f) continue;
+      out << encode(k.substr(0, tab)) << '\t' << encode(k.substr(tab + 1)) << '\t' << e.count << '\t' << e.day << '\n';
+    }
+    out.close();
+    std::error_code ec;
+    std::filesystem::rename(tmp, personal_memory_apps_path(), ec);
+  }
+
   void load_personal_memory() {
     personal_mem_.clear();
+    load_personal_memory_apps();
     std::ifstream in(personal_memory_path());
     if (!in) return;
     const int64_t today = current_day();
@@ -3079,6 +3147,7 @@ class NovaLmFilter : public rime::Filter {
     }
     out.close();
     std::filesystem::rename(tmp, personal_memory_path(), ec);
+    save_personal_memory_apps();
   }
 
   // ---- What the user chose, and the Lua side's undo / forget (nova_learn, nova_pairs) ----
@@ -3099,6 +3168,11 @@ class NovaLmFilter : public rime::Filter {
     if (!undo_.valid) return;
     auto it = personal_mem_.find(w);
     undo_.memory.emplace(w, it == personal_mem_.end() ? std::make_pair(false, PersonalEntry{}) : std::make_pair(true, it->second));
+  }
+  void keep_app_memory(const u32string &key) {
+    if (!undo_.valid) return;
+    auto it = app_mem_.find(key);
+    undo_.app_memory.emplace(key, it == app_mem_.end() ? std::make_pair(false, PersonalEntry{}) : std::make_pair(true, it->second));
   }
   void keep_chosen(const u32string &w) {
     if (!undo_.valid) return;
@@ -3161,6 +3235,17 @@ class NovaLmFilter : public rime::Filter {
       keep_chosen(w);
       keep_forgotten(w);
       if (personal_mem_.erase(w)) memory = true;
+      const u32string suffix = U'\t' + w;
+      for (auto it = app_mem_.begin(); it != app_mem_.end();) {
+        const u32string &k = it->first;
+        if (k.size() > suffix.size() && k.compare(k.size() - suffix.size(), suffix.size(), suffix) == 0) {
+          keep_app_memory(k);
+          it = app_mem_.erase(it);
+          memory = true;
+        } else {
+          ++it;
+        }
+      }
       chosen_oov_.erase(w);
       doc_bias_.erase(w);
       forgotten_.insert(w);
@@ -3189,6 +3274,10 @@ class NovaLmFilter : public rime::Filter {
       if (was.first) personal_mem_[w] = was.second;
       else personal_mem_.erase(w);
     }
+    for (const auto &[k, was] : undo_.app_memory) {
+      if (was.first) app_mem_[k] = was.second;
+      else app_mem_.erase(k);
+    }
     for (const auto &[w, was] : undo_.chosen) {
       if (was.first) chosen_oov_[w] = was.second;
       else chosen_oov_.erase(w);
@@ -3203,7 +3292,7 @@ class NovaLmFilter : public rime::Filter {
       history_clipped_word_ = undo_.clipped_before;
       last_commit_time_ = undo_.time_before;
     }
-    const bool memory = !undo_.memory.empty();
+    const bool memory = !undo_.memory.empty() || !undo_.app_memory.empty();
     undo_ = CommitUndo{};
     doc_bias_src_.clear();
     rebuild_mem_index();
@@ -3302,8 +3391,27 @@ class NovaLmFilter : public rime::Filter {
       e.count = std::min(100.f, e.count + (cnt == 0 ? 1.5f : 1.0f));
       e.day = today;
       touched = true;
+      if (!app_id_.empty()) {
+        const u32string key = app_key(w);
+        keep_app_memory(key);
+        auto &a = app_mem_[key];
+        if (a.day > 0 && today > a.day) a.count *= (float)std::exp(-(double)(today - a.day) / 30.0);
+        a.count = std::min(100.f, a.count + (cnt == 0 ? 1.5f : 1.0f));
+        a.day = today;
+      }
     });
     if (!touched) return;
+    if (app_mem_.size() > 4096) {  // same pruning as the global table
+      vector<std::pair<float, u32string>> items;
+      items.reserve(app_mem_.size());
+      for (const auto &[k, e] : app_mem_) items.emplace_back(e.count, k);
+      std::nth_element(items.begin(), items.begin() + 1024, items.end(),
+                       [](const auto &a, const auto &b) { return a.first < b.first; });
+      for (size_t k = 0; k < 1024; ++k) {
+        keep_app_memory(items[k].second);
+        app_mem_.erase(items[k].second);
+      }
+    }
     // Cap table at 4096 entries by pruning lowest-count items.
     if (personal_mem_.size() > 4096) {
       vector<std::pair<float, u32string>> items;
@@ -3375,8 +3483,16 @@ class NovaLmFilter : public rime::Filter {
       vec.emplace_back(w, bonus);
     };
     for (const auto &[w, b] : doc_bias_) insert_word(w, b);
+    const u32string app_prefix = app_id_.empty() || app_mem_.empty() ? u32string() : decode(app_id_) + U'\t';
     for (const auto &[w, e] : personal_mem_) {
-      if (e.count >= 1.0f) insert_word(w, std::min(2.0f, 0.55f * std::log1p(e.count)));
+      if (e.count < 1.0f) continue;
+      float bonus = std::min(2.0f, 0.55f * std::log1p(e.count));
+      // Learned in the current app as well: a little more, capped (0 when the app never chose it).
+      if (!app_prefix.empty()) {
+        auto it = app_mem_.find(app_prefix + w);
+        if (it != app_mem_.end() && it->second.count >= 1.0f) bonus += std::min(0.8f, 0.35f * std::log1p(it->second.count));
+      }
+      insert_word(w, bonus);
     }
   }
 
@@ -3857,6 +3973,43 @@ class NovaLmFilter : public rime::Filter {
       if (s.size() == n_syl && span_matches_pin(0, s) && seen_c.insert(s).second) cands.push_back(s);
     };
 
+    // Codes for syllables [i, i + L): the typed one first (penalty 0), then fuzzy spellings from `alts` (summed
+    // penalties, pinned syllables stay as typed), so multi-syllable tokens and lexicon words can also be reached
+    // through fuzzy pinyin. Capped at kBpeFuzzySpanCodes, cheapest first. Before, only single-syllable tokens got
+    // fuzzy spellings, so with fuzzy-mandarin a word typed suru (输入) or zijp (直接) could not be found as a token or
+    // lexicon word. `known`: the table the caller looks up; when the typed codes are in it, fuzzy spellings cost
+    // kBpeFuzzyKnownPenalty more, so 基金 typed exactly does not turn into 寂静. Nova-1 Large, nova-eval sentences:
+    // typed with fuzzy readings 39 -> 44 of 59 right (6 fixed, 1 broken); typed exactly with fuzzy on 343 -> 343 of 440
+    // (1 fixed, 1 broken; without the extra penalty 1 fixed, 3 broken).
+    auto span_codes = [&](size_t i, size_t L, const auto &known) {
+      vector<std::pair<string, float>> out;
+      out.emplace_back(zrm.substr(2 * i, 2 * L), 0.f);
+      if (alts.empty() || L > kBpeFuzzySpanSyllables) return out;
+      vector<std::pair<string, float>> cur{{string(), 0.f}};
+      for (size_t k = i; k < i + L; ++k) {
+        vector<std::pair<string, float>> next;
+        auto ait = pinned[k] ? alts.end() : alts.find(raw_codes[k]);
+        for (const auto &[pre, pen] : cur) {
+          next.emplace_back(pre + raw_codes[k], pen);
+          if (ait == alts.end()) continue;
+          for (const auto &[alt_code, apen] : ait->second) next.emplace_back(pre + alt_code, pen + apen);
+        }
+        if (next.size() > kBpeFuzzySpanCodes * 4) {
+          std::nth_element(next.begin(), next.begin() + kBpeFuzzySpanCodes * 4, next.end(),
+                           [](const auto &a, const auto &b) { return a.second < b.second; });
+          next.resize(kBpeFuzzySpanCodes * 4);
+        }
+        cur.swap(next);
+      }
+      std::sort(cur.begin(), cur.end(), [](const auto &a, const auto &b) { return a.second < b.second; });
+      const float extra = known.count(out[0].first) ? kBpeFuzzyKnownPenalty : 0.f;
+      for (const auto &c : cur) {
+        if (out.size() >= kBpeFuzzySpanCodes) break;
+        if (c.second > 0.f) out.emplace_back(c.first, c.second + extra);
+      }
+      return out;
+    };
+
     if (!all_pinned) {
       vector<string> sigs(n_syl);
       for (size_t k = 0; k < n_syl; ++k) {
@@ -3932,17 +4085,19 @@ class NovaLmFilter : public rime::Filter {
             }
           } else {
             if (zrm.size() < 2 * (i + L)) continue;
-            auto it = m.zrm_to_toks.find(zrm.substr(2 * i, 2 * L));
-            if (it == m.zrm_to_toks.end()) continue;
             auto &dst = dp[i + L];
-            for (size_t hi = 0; hi < src_vec.size(); ++hi) {
-              const auto &h = src_vec[hi];
-              if (h.node < 0) continue;
-              for (const auto &opt : it->second) {
-                if (!span_matches_pin(i, opt.text)) continue;
-                float sc = h.score + m.lm.logp(h.node, opt.tid) + opt.rd_lp;
-                bool is_prot = (hi < 4 && !prot_tids.empty() && prot_tids.count(opt.tid) > 0);
-                dst.push_back({h.node, opt.tid, -1, h.text + opt.text, sc, is_prot});
+            for (const auto &[code, pen] : span_codes(i, L, m.zrm_to_toks)) {
+              auto it = m.zrm_to_toks.find(code);
+              if (it == m.zrm_to_toks.end()) continue;
+              for (size_t hi = 0; hi < src_vec.size(); ++hi) {
+                const auto &h = src_vec[hi];
+                if (h.node < 0) continue;
+                for (const auto &opt : it->second) {
+                  if (!span_matches_pin(i, opt.text)) continue;
+                  float sc = h.score + m.lm.logp(h.node, opt.tid) + opt.rd_lp - pen;
+                  bool is_prot = (hi < 4 && !prot_tids.empty() && prot_tids.count(opt.tid) > 0);
+                  dst.push_back({h.node, opt.tid, -1, h.text + opt.text, sc, is_prot});
+                }
               }
             }
           }
@@ -3954,10 +4109,12 @@ class NovaLmFilter : public rime::Filter {
         std::unordered_set<int> prot_tids;
         if (zrm.size() == 2 * n_syl) {
           for (size_t L = 2; L <= 4 && i + L <= n_syl; ++L) {
-            auto it_lj = m.zrm_to_lex_jumps.find(zrm.substr(2 * i, 2 * L));
-            if (it_lj == m.zrm_to_lex_jumps.end()) continue;
-            for (const auto &lj : it_lj->second) {
-              if (!lj.tids.empty() && span_matches_pin(i, lj.text)) prot_tids.insert(lj.tids[0]);
+            for (const auto &[code, pen] : span_codes(i, L, m.zrm_to_lex_jumps)) {
+              auto it_lj = m.zrm_to_lex_jumps.find(code);
+              if (it_lj == m.zrm_to_lex_jumps.end()) continue;
+              for (const auto &lj : it_lj->second) {
+                if (!lj.tids.empty() && span_matches_pin(i, lj.text)) prot_tids.insert(lj.tids[0]);
+              }
             }
           }
         }
@@ -4070,12 +4227,14 @@ class NovaLmFilter : public rime::Filter {
           const u32string &base = cands[bi];
           for (size_t i = 0; i < n_syl; ++i) {
             for (size_t L = 2; L <= 4 && i + L <= n_syl; ++L) {
-              auto it = m.code_lex.find(zrm.substr(2 * i, 2 * L));
-              if (it == m.code_lex.end()) continue;
               u32string cur = base.substr(i, L);
-              for (const auto &[lp, w] : it->second) {
-                if (w != cur && span_matches_pin(i, w))
-                  grafts.push_back({lp - 1.0f * (float)bi, base.substr(0, i) + w + base.substr(i + L)});
+              for (const auto &[code, pen] : span_codes(i, L, m.code_lex)) {
+                auto it = m.code_lex.find(code);
+                if (it == m.code_lex.end()) continue;
+                for (const auto &[lp, w] : it->second) {
+                  if (w != cur && span_matches_pin(i, w))
+                    grafts.push_back({lp - pen - 1.0f * (float)bi, base.substr(0, i) + w + base.substr(i + L)});
+                }
               }
             }
           }
@@ -4111,28 +4270,33 @@ class NovaLmFilter : public rime::Filter {
     }
     if (cands.empty()) return false;
 
+    // Keep the original beam and short-phrase ranking. Once there is
+    // enough right context to repick, rescore all candidates with the same
+    // prefix, removing the artificial token boundary after a lone Han glyph.
+    const bool joint = n_syl >= static_cast<size_t>(std::max(3, repick_min_syllables_)) &&
+                       tail_ > 0 && short_bpe_prefix(m, context_);
+    const int score_tail = joint ? tail_ - 1 : tail_;
     // Exact canonical BPE + clause-end EOS + dictionary rescore in ONE shared-prefix tree flush!
-    vector<const vector<int> *> seqs;
-    vector<int> end_nodes;
+    vector<const vector<int> *> seqs, joined;
     seqs.reserve(cands.size());
-    end_nodes.reserve(cands.size());
-    bool any_new_nodes = false;
-    for (const auto &c : cands) {
-      const auto &ids = general_tokens(m, c);
+    if (joint) joined.reserve(cands.size());
+    const int before = m.lm.size();
+    auto add_path = [&](int start, const vector<int> &ids) {
       vector<context_helpers::Piece> ps;
       ps.reserve(ids.size());
       for (int id : ids) ps.push_back({id, 0, 0});
-      int prev_lm_sz = m.lm.size();
-      int en = ps.empty() ? tail_ : token_prefixes_.add(m.lm, tail_, ps);
-      if (en < 0) {
+      return !ps.empty() && token_prefixes_.add(m.lm, start, ps) >= 0;
+    };
+    for (const auto &c : cands) {
+      seqs.push_back(&general_tokens(m, c));
+      if (joint) joined.push_back(&general_tokens(m, history_ + c));
+      if ((!seqs.back()->empty() && !add_path(tail_, *seqs.back())) ||
+          (joint && !add_path(score_tail, *joined.back()))) {
         *tree_full = true;
         return false;
       }
-      if (m.lm.size() > prev_lm_sz) any_new_nodes = true;
-      seqs.push_back(&ids);
-      end_nodes.push_back(en);
     }
-    if (any_new_nodes) m.flush();
+    if (m.lm.size() > before) m.flush();
 
     auto word_ok = [&](const u32string &w, size_t pos) -> bool {
       bool has_poly = false;
@@ -4159,18 +4323,14 @@ class NovaLmFilter : public rime::Filter {
     u32string best_c = top;
     out_scored->clear();
     out_scored->reserve(cands.size());
-    for (size_t ci = 0; ci < cands.size(); ++ci) {
-      const auto &ids = *seqs[ci];
-      if (ids.empty()) continue;
-      int nd = tail_;
-      float s2 = 0.f;
-      bool ok = true;
+    auto path_score = [&](int nd, const vector<int> &ids, float &score) {
+      if (ids.empty()) return false;
+      score = 0.f;
       for (int id : ids) {
-        s2 += m.lm.logp(nd, id);
+        score += m.lm.logp(nd, id);
         nd = token_prefixes_.child(nd, id);
-        if (nd < 0) { ok = false; break; }
+        if (nd < 0) return false;
       }
-      if (!ok) continue;
       float eos_lp = 0.f;
       if (!m.punct_ids.empty()) {
         float mx = -1e30f;
@@ -4184,6 +4344,17 @@ class NovaLmFilter : public rime::Filter {
         eos_lp = mx + (float)std::log(z_e);
       }
 
+      score += EOS_W * eos_lp;
+      return true;
+    };
+    // Compare boundary tokens with the joint model, but retain ordinary
+    // score differences between continuations of the SAME boundary token.
+    // Context retokenization alone must not flip an unrelated final syllable.
+    struct Boundary { float split = -INFINITY, merged = -INFINITY; };
+    std::unordered_map<int, Boundary> boundaries;
+    for (size_t ci = 0; ci < cands.size(); ++ci) {
+      float s2;
+      if (!path_score(tail_, *seqs[ci], s2)) continue;
       float lex_lp = 0.f;
       int nw = (int)n_syl;
       float wr_pen = 0.f;
@@ -4224,12 +4395,35 @@ class NovaLmFilter : public rime::Filter {
           j = i;
         }
       }
-      float sc = s2 + EOS_W * eos_lp + W_RD * (rd_single + wr_pen) + W_LEX * lex_lp - W_NW * (float)nw +
-                 sentence_memory_bonus(cands[ci]);
-      out_scored->emplace(cands[ci], sc);
-      if (sc > best_sc) {
-        best_sc = sc;
+      const float memory = sentence_memory_bonus(cands[ci]);
+      auto with_prior = [&](float score) {
+        return score + W_RD * (rd_single + wr_pen) + W_LEX * lex_lp - W_NW * (float)nw + memory;
+      };
+      const float split = with_prior(s2);
+      if (joint) {
+        float merged;
+        if (!path_score(score_tail, *joined[ci], merged)) continue;
+        auto &group = boundaries[joined[ci]->front()];
+        group.split = std::max(group.split, split);
+        group.merged = std::max(group.merged, with_prior(merged));
+      }
+      out_scored->emplace(cands[ci], split);
+      if (!joint && split > best_sc) {
+        best_sc = split;
         best_c = cands[ci];
+      }
+    }
+    if (joint) {
+      for (size_t ci = 0; ci < cands.size(); ++ci) {
+        auto found = out_scored->find(cands[ci]);
+        if (found == out_scored->end()) continue;
+        const auto &group = boundaries.at(joined[ci]->front());
+        float &sc = found->second;
+        sc = group.merged + (sc - group.split);
+        if (sc > best_sc) {
+          best_sc = sc;
+          best_c = cands[ci];
+        }
       }
     }
     if (out_scored->empty()) return false;
@@ -4819,6 +5013,20 @@ class NovaLmFilter : public rime::Filter {
           v[k] = c;
           if (std::find(sentences.begin(), sentences.end(), v) == sentences.end()) sentences.push_back(std::move(v));
         }
+    // The leading candidates get their 的/地/得 variants too: the places are judged inside the best of them (see the header).
+    if (!recent.empty()) {
+      const size_t lead = std::min(sentences.size(), kDeJudgeSentences);
+      for (size_t i = 0; i < lead; i++)
+        for (const auto &[k, blk] : recent) {
+          if (!is_de(sentences[i][k])) continue;
+          for (char32_t c : kDe) {
+            if (sentences[i][k] == c) continue;
+            u32string v = sentences[i];
+            v[k] = c;
+            if (std::find(sentences.begin(), sentences.end(), v) == sentences.end()) sentences.push_back(std::move(v));
+          }
+        }
+    }
     if (carry_.size() == top.size()) {  // see the header: the last key's sentence around the chosen blocks
       u32string carry = carry_;
       for (const auto &blk : blocks)
@@ -5049,11 +5257,46 @@ class NovaLmFilter : public rime::Filter {
       string text = encode(t);
       auto age = last_ages_.find(blk.fields[1] + ":" + blk.fields[2] + ":" + text);
       string &flags = blk.fields[0];
-      flags = flags.substr(0, flags.find('a')) + "a" + std::to_string(age == last_ages_.end() ? 0 : age->second + step);
+      size_t pos = flags.find('a');
+      string suffix;
+      if (pos != string::npos) {
+        size_t end = pos + 1;
+        while (end < flags.size() && flags[end] >= '0' && flags[end] <= '9') end++;
+        suffix = flags.substr(end);
+      }
+      flags = flags.substr(0, pos) + "a" + std::to_string(age == last_ages_.end() ? 0 : age->second + step) + suffix;
       blk.fields[4] = text + "\x1f";
     };
     if (!rr_applied && !bpe_applied) {
-      const u32string decoded = top;  // each place is judged against the decoder's sentence
+      // Each place is judged inside the best-scoring sentence that keeps the pinned blocks, with the decoder's
+      // 的/地/得 at the open places (the decoder's own sentence when no such sentence was scored), see the header.
+      u32string decoded = top;
+      if (!recent.empty()) {
+        vector<std::pair<size_t, size_t>> pinned;
+        for (const auto &blk : blocks)
+          if (blk.chosen || blk.aux || blk.abbr || blk.user || (blk.frozen && !repick_frozen_)) pinned.emplace_back(blk.a, blk.b);
+        float bv = -INFINITY;
+        for (const auto &[cand, v] : scored) {
+          if (cand.size() != top.size() || v <= bv) continue;
+          bool fits = true;
+          for (const auto &[pa, pb] : pinned)
+            if (norm(cand.substr(pa, pb - pa)) != norm(top.substr(pa, pb - pa))) {
+              fits = false;
+              break;
+            }
+          u32string judge = cand;
+          for (const auto &[k, blk] : recent) {
+            if (!fits || !is_de(judge[k])) {
+              fits = false;
+              break;
+            }
+            judge[k] = top[k];
+          }
+          if (!fits || scored.count(judge) == 0) continue;
+          bv = v;
+          decoded = std::move(judge);
+        }
+      }
       auto it_mine = scored.find(decoded);
       float mine = it_mine == scored.end() ? -INFINITY : it_mine->second;
       for (const auto &[k, blk] : recent) {
@@ -5145,23 +5388,23 @@ class NovaLmFilter : public rime::Filter {
       u32string cur = top.substr(blk.a, blk.b - blk.a);
       u32string target = has_map ? map_winner.substr(blk.a, cur.size()) : blk.alt;
       // Guard unfinished sentence tails: when the trailing multi-char block is a real lexicon word
-      // (e.g. 归档 after 把, before 按钮 is typed), do not overwrite it with an out-of-lexicon scatter
-      // of characters (e.g. 鬼当) while right context has not yet been typed. Once right context arrives
-      // it is no longer the tail and repicks normally (e.g. 把鬼当人看).
+      // (e.g. 再说 after 你, before 一遍 is typed), do not overwrite it with an out-of-lexicon scatter
+      // of characters (e.g. 在说) while right context has not yet been typed. Once right context arrives
+      // it is no longer the tail and repicks normally (e.g. 你在说什么).
       const bool is_tail = (&blk == &blocks.back() && typo_lines.empty());
       const bool real_to_scatter = cur.size() >= 2 && !m.lexicon.empty() &&
                                    m.lexicon.count(cur) > 0 && m.lexicon.count(target) == 0;
-      // The guard exists for character-level beams, which can stitch out-of-lexicon scatters (鬼当) before the right
+      // The guard exists for character-level beams, which can stitch out-of-lexicon scatters (在说) before the right
       // context is typed. The bpe_v3 winner comes from a word-level search with lexicon jumps, so it is trusted at the
       // tail too: on nova-eval eval1 the guard only cost Large/Ultra 1-2% (句末「资料时」 kept as 「资料室」), and the
-      // 把+gvdh / gvdhrfkj / tlih cases give the same results with or without it.
+      // tail cases in scripts/bench/tail-cases.tsv (你+zluo / zluoufme, 这个方案+tlih) pass on Large (test-bpe-tail.sh).
       // On the character-level whole-sentence path the guard lets go when the model is nearly sure: the block's own
       // share is under tail_release_conf_ and the other writing's share is over tail_release_alt_ (归档 after 把 has
-      // 0.058 against 鬼当 0.713 and stays; 贱人 -> 见人 has a share near 1 for the other writing).
+      // 0.058 against 0.713 for the other writing and stays; 贱人 -> 见人 has a share near 1 for the other writing).
       const bool tail_released = has_seg_map && blk.conf < tail_release_conf_ && alt_mass > tail_release_alt_;
       const bool tail_real_word_guard = is_tail && real_to_scatter && !has_bpe_map && !tail_released;
       // Non-tail real lexicon words (e.g. 任意) may still be overwritten by out-of-lexicon scatter
-      // when right context overwhelmingly demands it (e.g. 把鬼当人看), or when full-sentence MAP has verified right context.
+      // when right context overwhelmingly demands it (e.g. 你在说什么), or when full-sentence MAP has verified right context.
       const bool mid_scatter_guard = !is_tail && real_to_scatter &&
                                      !(has_map || (blk.conf < 0.05f && alt_mass > 0.70));
       // Soft protection for user-picked words (w flag): out-of-lexicon custom names / plugin terms
@@ -5416,7 +5659,11 @@ class NovaLmFilter : public rime::Filter {
       // The fallback is only where nova_sentences hung the column for its own reasons (tail, single block):
       // a purple block it picked that GPT-2 re-picked or turned orange was already judged above.
       for (int i = 0; i < (int)blocks.size() && column < 0; i++)
-        if (!blocks[i].chosen && head_has(blocks[i], 'o') && !head_has(blocks[i], 'c')) {
+        // A single fuzzy syllable still needs its alternatives after an LM swap:
+        // the ordinary Rime menu contains exact readings only.
+        if (!blocks[i].chosen && head_has(blocks[i], 'o') &&
+            (!head_has(blocks[i], 'c') ||
+             (blocks.size() == 1 && keys.size() == 1 && !alts.empty() && blocks[i].swapped))) {
           column_list = column_alts(i, false);
           if (!column_list.empty()) column = i;
         }
@@ -5440,11 +5687,28 @@ class NovaLmFilter : public rime::Filter {
         flags = kept + tail;
         // ...except that an orange block's first page starts with the model's alternative, the first
         // entry its column showed before the block was focused (= on the column focuses it). Not while
-        // ↓/↑ cycles (h): that list and its highlight come from nova_sentences.
+        // ↓/↑ cycles (h): that list and its highlight come from nova_sentences. Not while one character of the
+        // word is selected (k) either: digits change that character there, a whole-word entry does not belong first.
         const bool first_page = tail.find('p') == string::npos || tail.find("p1/") != string::npos;
         const string own = split(blk.fields[4], '\x1f')[0];
-        if (orange(blk) && first_page && tail.find('h') == string::npos && !blk.alt.empty() &&
-            encode(blk.alt) != own) {
+        const bool editable_list = tail.find('h') == string::npos && tail.find('k') == string::npos;
+        if (editable_list && blk.a <= blk.b && blk.b <= given.size()) {
+          const string prev = encode(given.substr(blk.a, blk.b - blk.a));
+          if (!prev.empty() && prev != own) {
+            blk.fields.erase(
+                std::remove_if(blk.fields.begin() + 5, blk.fields.end(),
+                               [&](const string &f) { return split(f, '\x1f')[0] == own; }),
+                blk.fields.end());
+            if (first_page) {
+              bool has_prev = false;
+              for (size_t k = 5; k < blk.fields.size() && !has_prev; k++)
+                has_prev = split(blk.fields[k], '\x1f')[0] == prev;
+              if (!has_prev)
+                blk.fields.insert(blk.fields.begin() + 5, prev + "\x1f\x1f" + blk.fields[2] + "\x1f" + blk.fields[1]);
+            }
+          }
+        }
+        if (orange(blk) && first_page && editable_list && !blk.alt.empty() && encode(blk.alt) != own) {
           const string alt = encode(blk.alt);
           bool listed = false;
           for (size_t k = 5; k < blk.fields.size() && !listed; k++) listed = split(blk.fields[k], '\x1f')[0] == alt;
@@ -5591,6 +5855,10 @@ class NovaLmFilter : public rime::Filter {
   float de_margin_ = 0.f, de_margin_plain_ = 2.f;  // nats toward 地/得 and toward 的, see the header; NOVA_DE_MARGIN with debug
   bool retexted_ = false;  // this key's first sentence is not the tree's text
   static constexpr size_t kDeWindow = 3;  // a `de` syllable is open while it is one of the last three
+  static constexpr size_t kDeJudgeSentences = 16;  // leading candidates that get 的/地/得 variants, see the header
+  static constexpr size_t kBpeFuzzySpanSyllables = 4;  // longest span whose fuzzy spellings run_bpe_v3 looks up
+  static constexpr float kBpeFuzzyKnownPenalty = 2.f;  // extra cost of a fuzzy span whose typed codes are known, see run_bpe_v3
+  static constexpr size_t kBpeFuzzySpanCodes = 16;     // fuzzy spellings tried per span, cheapest first
   vector<int> context_;
   int tail_ = -1, beam_from_ = 0, beam_eff_ = 0, beam_resets_ = 0;
   bool copy_bias_ = true, personal_memory_ = true, personal_mem_dirty_ = false;
@@ -5604,6 +5872,8 @@ class NovaLmFilter : public rime::Filter {
     int64_t day = 0;
   };
   std::unordered_map<u32string, PersonalEntry> personal_mem_;
+  // Per-app copy of personal memory, key app + '\t' + word (personal_memory_apps.tsv); see rebuild_mem_index.
+  std::unordered_map<u32string, PersonalEntry> app_mem_;
   // Out-of-lexicon runs the user chose (value: when, for pruning); only these get copy bias, see note_chosen.
   std::unordered_map<u32string, uint64_t> chosen_oov_;
   uint64_t chosen_seq_ = 0;
@@ -5616,6 +5886,7 @@ class NovaLmFilter : public rime::Filter {
   struct CommitUndo {
     bool valid = false;
     std::unordered_map<u32string, std::pair<bool, PersonalEntry>> memory;
+    std::unordered_map<u32string, std::pair<bool, PersonalEntry>> app_memory;
     std::unordered_map<u32string, std::pair<bool, uint64_t>> chosen;
     std::unordered_map<u32string, bool> forgotten;
     u32string history_before, history_after;
