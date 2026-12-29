@@ -217,7 +217,13 @@ def verify_voice(store, context, commits, properties):
     hold(alt)
     context.FocusOut()
     context.FocusIn()
-    press(alt, True)
+    if not press(alt, True):
+        raise RuntimeError("The original modifier release escaped after focus returned")
+    hold(alt)
+    context.FocusOut()
+    # The key went up in a different application. The original context must
+    # accept a new press immediately without waiting for the missing release.
+    context.FocusIn()
     hold(alt)
     purpose(8)
     purpose(0)

@@ -225,8 +225,14 @@ bool Voice::keyEvent(KeyEvent &event, bool ctrl, bool mayStart) {
         return false;
     }
     if (pressed_.get() == ic) {
-        event.filterAndAccept();
-        return true;
+        // Cancellation still consumes a late modifier-up so it cannot focus
+        // the menu bar. If that release happened in another application,
+        // the first fresh press here starts a new utterance.
+        if (phase_ != Phase::Idle || key.states().test(KeyState::Repeat)) {
+            event.filterAndAccept();
+            return true;
+        }
+        pressed_ = {};
     }
     if (phase_ != Phase::Idle || !mayStart ||
         key.states().testAny(KeyStates{KeyState::Shift, KeyState::Super, KeyState::Super2,
