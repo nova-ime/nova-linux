@@ -23,7 +23,26 @@ void compose(RimeApi &api, RimeSessionId session) {
     }
 }
 
-void verify(const std::filesystem::path &shared, const std::filesystem::path &user) {
+void switchBackend(RimeApi &api, RimeSessionId session, const std::filesystem::path &log,
+                   const char *mode, std::string_view expected) {
+    const auto offset = std::filesystem::exists(log) ? std::filesystem::file_size(log) : 0;
+    api.set_property(session, "nova_lm_inference", mode);
+    for (int attempt = 0; attempt < 600; ++attempt) {
+        compose(api, session);
+        std::ifstream stream(log);
+        stream.seekg(offset);
+        for (std::string line; std::getline(stream, line);) {
+            if (line.find("load ok ") != std::string::npos && line.find(expected) != std::string::npos) {
+                std::cout << "Session changed inference backend to " << mode << ".\n";
+                return;
+            }
+        }
+        std::this_thread::sleep_for(50ms);
+    }
+    throw std::runtime_error("Session did not load " + std::string(mode));
+}
+
+void verify(const std::filesystem::path &shared, const std::filesystem::path &user, bool vulkan) {
     const auto model = shared / "nova_lm/gpt2.gguf";
     const auto replacement = user / "replacement.gguf";
     const auto logDir = user / "nova_lm";
@@ -36,6 +55,10 @@ void verify(const std::filesystem::path &shared, const std::filesystem::path &us
         const auto session = api.create_session();
         if (!session || !api.select_schema(session, "nova")) {
             throw std::runtime_error("Could not initialize the Nova schema");
+        }
+        if (vulkan) {
+            switchBackend(api, session, logDir / "debug.log", "vulkan_igpu", "backend=Vulkan");
+            switchBackend(api, session, logDir / "debug.log", "cpu", "backend=CPU");
         }
         api.set_property(session, "nova_lm_reranker", model.c_str());
         bool ready = false;
@@ -70,12 +93,12 @@ void verify(const std::filesystem::path &shared, const std::filesystem::path &us
 } // namespace
 
 int main(int argc, char **argv) {
-    if (argc != 3) {
-        std::cerr << "Usage: nova-model-lifecycle SHARED_DATA TEMP_USER_DATA\n";
+    if (argc != 3 && !(argc == 4 && std::string_view(argv[3]) == "--vulkan")) {
+        std::cerr << "Usage: nova-model-lifecycle SHARED_DATA TEMP_USER_DATA [--vulkan]\n";
         return 2;
     }
     try {
-        verify(std::filesystem::absolute(argv[1]), std::filesystem::absolute(argv[2]));
+        verify(std::filesystem::absolute(argv[1]), std::filesystem::absolute(argv[2]), argc == 4);
         std::cout << "Rime joined the CPU reranker loader while finalizing.\n";
         return 0;
     } catch (const std::exception &error) {

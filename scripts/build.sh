@@ -15,8 +15,11 @@ prefix=${NOVA_DEP_PREFIX:-}
 if [[ -d "$build/arch/usr" && -z "$prefix" ]]; then
     prefix="$build/arch/usr"
 fi
-cmake -S "$root" -B "$build/engine" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix"
+cmake -S "$root" -B "$build/engine" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$prefix" \
+    "-DNOVA_VULKAN=${NOVA_VULKAN:-OFF}"
 cmake --build "$build/engine" --parallel "$jobs"
+# A CPU-only rebuild must not keep a Vulkan library from an earlier stage.
+rm -f -- "$build/stage/lib/nova-lm/libnova-vulkan.so"
 cmake --install "$build/engine" --prefix "$build/stage"
 if [[ -n "$prefix" && -f "$prefix/lib/libleveldb.so.1" ]]; then
     install -Dm755 "$prefix/lib/libleveldb.so.1" "$build/stage/lib/private/libleveldb.so.1"

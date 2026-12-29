@@ -221,7 +221,7 @@ class Settings(Gtk.Application):
         self.choose(panel, "整句模型", models, self.config.get("model", ""),
                     lambda pid: self.task(lambda: self.store.select_model(pid), "整句模型已保存。"))
         panel.append(label("更多档位（Lite、Large、Ultra）可在插件页的插件市场安装。"
-                           "Linux 版用处理器计算，Large、Ultra 需要较新的高性能处理器。", "dim-label"))
+                           "默认使用 CPU，Large、Ultra 对硬件性能要求较高。", "dim-label"))
         styles = {"edit_as_you_go": "一边输一边选", "pick_at_end": "输入完再选"}
         style = self.config.get("input_style", "edit_as_you_go")
         self.choose(panel, "整句输入风格", styles, style,
@@ -603,6 +603,17 @@ class Settings(Gtk.Application):
         panel.append(Gtk.LinkButton.new_with_label(f"{SITE}/blob/nova/docs/compatibility.md", "桌面和应用兼容性"))
 
     def advanced_page(self, panel):
+        panel.append(label("推理后端", "title-2"))
+        if self.store.has_vulkan():
+            self.choose(panel, "整句模型", {"cpu": "CPU（默认）", "auto": "自动",
+                                              "vulkan_igpu": "Vulkan GPU（核显优先）",
+                                              "vulkan": "Vulkan GPU（独显优先）"},
+                        self.config.get("inference_backend", "cpu"),
+                        lambda value: self.set_value("inference_backend", value))
+            panel.append(label("自动模式仅对大模型和重排模型尝试 GPU。实验性 Vulkan 模式也对内置模型尝试 GPU。"
+                               "设备不可用或模型加载失败时回退到 CPU。", "dim-label"))
+        else:
+            panel.append(label("CPU · 当前安装包未包含可选的 Vulkan 模块。", "dim-label"))
         panel.append(label("数据和配置", "title-2"))
         phrases = Gtk.CheckButton(label="自定义短语排在常用字后（作为备选）",
                                   active=self.config.get("phrases_as_alts", False))

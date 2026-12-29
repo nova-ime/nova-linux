@@ -26,6 +26,25 @@ set(NOVA_LM_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/nova-lm")
 set(NOVA_UI "${CMAKE_CURRENT_SOURCE_DIR}/nova-ui")
 
 add_subdirectory("${NOVA_DEPS}/ggml" ggml EXCLUDE_FROM_ALL)
+
+# Keep the static CPU backend intact. Only the optional loadable module
+# links libvulkan, and it is built against exactly the same ggml revision.
+option(NOVA_VULKAN "Build the optional offline sentence model Vulkan backend" OFF)
+if(NOVA_VULKAN)
+    block()
+        find_package(SPIRV-Headers CONFIG REQUIRED)
+        set(GGML_BACKEND_DL ON)
+        set(GGML_BACKEND_DIR lib/nova-lm)
+        set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lib/nova-lm")
+        get_target_property(GGML_VERSION ggml-base VERSION)
+        get_target_property(GGML_VERSION_MAJOR ggml-base SOVERSION)
+        add_subdirectory("${NOVA_DEPS}/ggml/src/ggml-vulkan" nova-vulkan)
+        target_compile_definitions(ggml-vulkan PRIVATE GGML_BACKEND_SHARED GGML_BACKEND_BUILD)
+        target_link_libraries(ggml-vulkan PRIVATE SPIRV-Headers::SPIRV-Headers)
+        target_link_options(ggml-vulkan PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:-z,defs")
+        set_target_properties(ggml-vulkan PROPERTIES OUTPUT_NAME nova-vulkan)
+    endblock()
+endif()
 add_subdirectory("${NOVA_DEPS}/librime" librime EXCLUDE_FROM_ALL)
 
 add_library(nova-layout STATIC
@@ -75,6 +94,11 @@ if(BUILD_TESTING)
     add_executable(nova-smoke tests/fcitx-smoke.cpp)
     target_include_directories(nova-smoke PRIVATE sources)
     target_link_libraries(nova-smoke PRIVATE Fcitx5::Core nova-layout)
+
+    add_executable(nova-vulkan-smoke tests/vulkan-smoke.cpp)
+    target_compile_definitions(nova-vulkan-smoke PRIVATE NOVA_EMBEDDED_GGML)
+    target_include_directories(nova-vulkan-smoke PRIVATE "${NOVA_LM_SOURCE_DIR}")
+    target_link_libraries(nova-vulkan-smoke PRIVATE ggml::ggml ${CMAKE_DL_LIBS})
 
     add_executable(nova-model-lifecycle tests/nova-model-lifecycle.cpp)
     target_link_libraries(nova-model-lifecycle PRIVATE nova-rime)

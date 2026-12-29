@@ -53,6 +53,7 @@ jobs:
           pacman -Syu --noconfirm --needed base-devel cmake git curl unzip python \
             dbus python-dbus python-gobject gtk4 xorg-server-xvfb xorg-xauth fcitx5 fcitx5-rime fontconfig boost leveldb marisa opencc yaml-cpp \
             extra-cmake-modules wayland wayland-protocols \
+            vulkan-headers vulkan-icd-loader spirv-headers shaderc vulkan-swrast \
             cairo pango gdk-pixbuf2 librsvg glib2 yoga nlohmann-json \
             libxcb xcb-imdkit xcb-util xcb-util-wm xcb-util-keysyms \
             libxkbcommon-x11 libxkbfile iso-codes xkeyboard-config
@@ -96,11 +97,15 @@ jobs:
           key: nova-release-downloads-${{ hashFiles('scripts/prepare-data.sh', 'scripts/prepare-onnxruntime.sh') }}
 
       - name: Build release payload
+        env:
+          NOVA_VULKAN: ${{ matrix.target == 'arch' && 'ON' || 'OFF' }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           scripts/build.sh "$BUILD_MODE"
 
       - name: Check Rime, Fcitx and marketplace integration
+        env:
+          NOVA_TEST_VULKAN_ICD: ${{ matrix.target == 'arch' && '/usr/share/vulkan/icd.d/lvp_icd.json' || '' }}
         run: |
           test "$(git -C .deps/librime rev-parse HEAD)" = "$(git rev-parse --verify :librime)"
           make -C nova-ui rime-syntax RIME_INC="$PWD/.deps/librime/src"

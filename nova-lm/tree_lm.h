@@ -26,6 +26,9 @@
 #endif
 #include <ggml-alloc.h>
 #include <ggml-backend.h>
+#ifdef NOVA_EMBEDDED_GGML
+#include "linux_backend.h"
+#endif
 #include <ggml.h>
 #include <gguf.h>
 
@@ -69,7 +72,8 @@ class TreeLM {
   // empty means ggml's built-in search path.
   // prefer_gpu: try GPU backend first (Metal / CUDA / Vulkan) and automatically fall back to CPU.
   bool load(const std::string &path, int threads, int cap, const std::string &backend_dir = "", bool want_ent = false,
-            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false, bool use_mmap = true) {
+            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false, bool use_mmap = true,
+            bool integrated_first = false) {
     if (be_ || threads <= 0 || cap <= 0) return false;
     // The CPU backend runs on libomp, whose workers busy-wait 200 ms after each parallel region by default.
     // In an input method that burns several cores after every key. 0 is slower (a graph wakes
@@ -81,8 +85,8 @@ class TreeLM {
 #endif
     is_gpu_ = false;
 #ifdef NOVA_EMBEDDED_GGML
-    prefer_gpu = false;
-#endif
+    be_ = embedded_backend(backend_dir, path, prefer_gpu, integrated_first, is_gpu_);
+#else
     if (prefer_gpu) {
       load_gpu_backend(backend_dir);
       be_ = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_GPU, nullptr);
@@ -92,6 +96,7 @@ class TreeLM {
       load_cpu_backend(backend_dir);
       be_ = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, nullptr);
     }
+#endif
     if (!be_) return false;
     backend_name_ = ggml_backend_name(be_) ? ggml_backend_name(be_) : (is_gpu_ ? "GPU" : "CPU");
     ggml_backend_buffer_type_t repack = nullptr;

@@ -278,9 +278,9 @@ struct BackendLM {
 
   bool is_ane() const { return legacy != nullptr; }
   bool load(const string &path, int threads, int cap, const string &backend_dir = "", bool want_ent = false,
-            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false) {
+            bool want_seg = false, bool allow_repack = true, bool prefer_gpu = false, bool integrated_first = false) {
     requested_cap = cap;
-    return ggml.load(path, threads, cap, backend_dir, want_ent, want_seg, allow_repack, prefer_gpu);
+    return ggml.load(path, threads, cap, backend_dir, want_ent, want_seg, allow_repack, prefer_gpu, true, integrated_first);
   }
   const vector<string> &tokens() const { return legacy ? legacy->vocab() : ggml.tokens(); }
   const vector<string> &vocab() const { return tokens(); }
@@ -484,7 +484,7 @@ static std::thread g_rr_loader;
 static std::shared_ptr<Model> g_reranker;
 static std::atomic<bool> g_rr_loading{false};
 static string g_rr_loaded_from;
-static bool g_rr_loaded_gpu = true;
+static bool g_rr_loaded_gpu = true, g_rr_integrated_first = false;
 
 // Debug log: <user data dir>/nova_lm/debug.log, written only while nova_lm/debug.on exists, so it
 // can be switched on and off without redeploying. It holds what is typed (committed text, the
@@ -732,10 +732,16 @@ static std::shared_ptr<Model> load_model(const string &model_path, const string 
     }
   }
 #ifndef NOVA_LM_ANE_ONLY
-  // Only general byte-level BPE models (the larger tiers) go to the GPU; character-aligned models stay on the CPU.
+  // Automatic selection keeps character-aligned models on the CPU.
+#ifdef NOVA_EMBEDDED_GGML
+  const bool prefer_gpu = backend == "vulkan" || backend == "vulkan_igpu" ||
+      (backend == "auto" && primary_gpu && m->tok.is_general_bpe());
+#else
   const bool prefer_gpu = primary_gpu && m->tok.is_general_bpe();
+#endif
   if (!m->lm.is_ane() &&
-      !m->lm.load(model_path, threads, cap, backend_dir(), want_ent, true, true, prefer_gpu)) return nullptr;
+      !m->lm.load(model_path, threads, cap, backend_dir(), want_ent, true, true, prefer_gpu,
+                  backend == "vulkan_igpu")) return nullptr;
 #endif
   m->general = m->lm.is_hybrid() || m->tok.is_general_bpe();
   if (m->general) {
@@ -1020,6 +1026,16 @@ static std::shared_ptr<Model> model(const string &model_path, const string &char
     } catch (const std::exception &e) {
       log_line(string("load FAILED ") + e.what());
     }
+#ifdef NOVA_EMBEDDED_GGML
+    if (!m && backend != "cpu") {
+      try {
+        m = load_model(model_path, charmap_path, rare_path, lexicon_path, word_readings_path, threads, 4096, want_ent,
+                       "cpu", ane_model_path, false, builtin_primary);
+      } catch (const std::exception &e) {
+        log_line(string("CPU fallback failed: ") + e.what());
+      }
+    }
+#endif
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const string logged_path = m && m->lm.is_ane() ? ane_model_path : (model_path.empty() ? ane_model_path : model_path);
     log_line(string(m ? "load ok " : "load FAILED ") + logged_path +
@@ -1037,9 +1053,10 @@ static std::shared_ptr<Model> model(const string &model_path, const string &char
 }
 
 #ifndef NOVA_LM_ANE_ONLY
-static std::shared_ptr<Model> load_co_char_model(const string &co_path, int threads, int cap, bool prefer_gpu) {
+static std::shared_ptr<Model> load_co_char_model(const string &co_path, int threads, int cap, bool prefer_gpu,
+                                                bool integrated_first) {
   auto co = std::make_shared<Model>(co_path);
-  if (!co->lm.load(co_path, threads, cap, backend_dir(), false, false, true, prefer_gpu)) return nullptr;
+  if (!co->lm.load(co_path, threads, cap, backend_dir(), false, false, true, prefer_gpu, integrated_first)) return nullptr;
   if (co->lm.is_hybrid() || co->tok.is_general_bpe()) return nullptr;
   const auto &toks = co->lm.tokens();
   for (int i = 0; i < (int)toks.size(); ++i) {
@@ -1061,9 +1078,10 @@ static std::shared_ptr<Model> load_co_char_model(const string &co_path, int thre
   return co;
 }
 
-static std::shared_ptr<Model> load_reranker(const string &model_path, int threads, int cap, bool prefer_gpu) {
+static std::shared_ptr<Model> load_reranker(const string &model_path, int threads, int cap, bool prefer_gpu,
+                                                bool integrated_first) {
   auto m = std::make_shared<Model>(model_path);
-  if (!m->lm.load(model_path, threads, cap, backend_dir(), false, false, true, prefer_gpu)) return nullptr;
+  if (!m->lm.load(model_path, threads, cap, backend_dir(), false, false, true, prefer_gpu, integrated_first)) return nullptr;
   m->general = true;
   m->cls = m->tok.root_token_id();
   m->unk = m->tok.unknown_token_id();
@@ -1085,13 +1103,14 @@ static std::shared_ptr<Model> load_reranker(const string &model_path, int thread
     if (sl != string::npos) co_path = model_path.substr(0, sl + 1) + "co_char.gguf";
   }
   if (!co_path.empty() && std::ifstream(co_path).good()) {
-    m->co_char = load_co_char_model(co_path, threads, 4096, prefer_gpu);
+    m->co_char = load_co_char_model(co_path, threads, 4096, prefer_gpu, integrated_first);
   }
   return m;
 }
 #endif  // NOVA_LM_ANE_ONLY: no GGUF reranker or co_char model
 
-static std::shared_ptr<Model> reranker_model(const string &model_path, int threads, bool prefer_gpu) {
+static std::shared_ptr<Model> reranker_model(const string &model_path, int threads, bool prefer_gpu,
+                                             bool integrated_first = false) {
 #ifdef NOVA_LM_ANE_ONLY
   return nullptr;
 #else
@@ -1104,19 +1123,30 @@ static std::shared_ptr<Model> reranker_model(const string &model_path, int threa
     return nullptr;
   }
   if (g_rr_loading) return g_reranker;
-  if (g_rr_loaded_from == model_path && g_rr_loaded_gpu == prefer_gpu) return g_reranker;
+  if (g_rr_loaded_from == model_path && g_rr_loaded_gpu == prefer_gpu &&
+      g_rr_integrated_first == integrated_first) return g_reranker;
   g_rr_loading = true;
   g_rr_loaded_from = model_path;
   g_rr_loaded_gpu = prefer_gpu;
+  g_rr_integrated_first = integrated_first;
   if (g_rr_loader.joinable()) g_rr_loader.join();
   g_rr_loader = std::thread([=] {
     auto t0 = std::chrono::steady_clock::now();
     std::shared_ptr<Model> m;
     try {
-      m = load_reranker(model_path, threads, 4096, prefer_gpu);
+      m = load_reranker(model_path, threads, 4096, prefer_gpu, integrated_first);
     } catch (const std::exception &e) {
       log_line(string("reranker load FAILED ") + e.what());
     }
+#ifdef NOVA_EMBEDDED_GGML
+    if (!m && prefer_gpu) {
+      try {
+        m = load_reranker(model_path, threads, 4096, false, false);
+      } catch (const std::exception &e) {
+        log_line(string("Reranker CPU fallback failed: ") + e.what());
+      }
+    }
+#endif
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     log_line(string(m ? "reranker load ok " : "reranker load FAILED ") + model_path + " " + std::to_string((int)ms) +
              "ms" +
@@ -1261,7 +1291,11 @@ class NovaLmFilter : public rime::Filter {
     if (reranker_w_ < 0.0) reranker_w_ = 0.0;
     threads_ = resolve_threads(threads_);
     if (!enabled_) return;
+#ifdef NOVA_EMBEDDED_GGML
+    backend_ = "cpu";  // GPU use is opt-in through the frontend session, even with a Vulkan build.
+#else
     if (backend_ != "auto" && backend_ != "ane" && backend_ != "cpu") backend_ = "auto";
+#endif
     model_file_ = resolve(model_file_);
     ane_model_file_ = resolve_ane_model(ane_model_file_, model_file_);
     charmap_file_ = resolve(charmap_file_);
@@ -1285,7 +1319,7 @@ class NovaLmFilter : public rime::Filter {
     g_want_ent = entity_;
     model(model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_, backend_,
           ane_model_file_, true);
-    if (!reranker_file_.empty()) reranker_model(reranker_file_, threads_, reranker_gpu_);
+    if (!reranker_file_.empty()) reranker_model(reranker_file_, threads_, backend_ != "cpu" && reranker_gpu_);
     if (ready()) announce(engine_->context());
     if (reranker_ready() && engine_->context()) engine_->context()->set_property("nova_lm_reranker_ready", "1");
     commit_ =engine_->context()->commit_notifier().connect([this](rime::Context *ctx) {
@@ -1682,21 +1716,29 @@ class NovaLmFilter : public rime::Filter {
     string prop_model = ctx->get_property("nova_lm_model");
     string desired = prop_model.empty() ? base_model_file_ : prop_model;
     const bool builtin_primary = desired == base_model_file_;
+    string selected_backend = builtin_primary ? backend_ : "cpu";
+    bool rr_gpu = reranker_gpu_, integrated_first = false;
+#ifdef NOVA_EMBEDDED_GGML
+    const auto mode = ctx->get_property("nova_lm_inference");
+    integrated_first = mode == "vulkan_igpu";
+    selected_backend = mode == "auto" || mode == "vulkan" || integrated_first ? mode : "cpu";
+    rr_gpu = integrated_first || mode == "vulkan" || (mode == "auto" && reranker_gpu_);
+#endif
     if (desired != active_model_file_) {
       active_model_file_ = desired;
       model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_,
-            builtin_primary ? backend_ : "cpu", ane_model_file_, builtin_primary);
+            selected_backend, ane_model_file_, builtin_primary);
     } else if (!g_loading.load()) {
       model(active_model_file_, charmap_file_, rare_file_, lexicon_file_, word_readings_file_, threads_, primary_gpu_,
-            builtin_primary ? backend_ : "cpu", ane_model_file_, builtin_primary);
+            selected_backend, ane_model_file_, builtin_primary);
     }
     string prop_rr = ctx->get_property("nova_lm_reranker");
     string desired_rr = prop_rr.empty() ? base_reranker_file_ : prop_rr;
     if (desired_rr != active_reranker_file_) {
       active_reranker_file_ = desired_rr;
-      reranker_model(active_reranker_file_, threads_, reranker_gpu_);
+      reranker_model(active_reranker_file_, threads_, rr_gpu, integrated_first);
     } else if (!desired_rr.empty() && !g_rr_loading.load()) {
-      reranker_model(active_reranker_file_, threads_, reranker_gpu_);
+      reranker_model(active_reranker_file_, threads_, rr_gpu, integrated_first);
     }
     auto rr = reranker_ready();
     const bool rr_now = rr != nullptr;

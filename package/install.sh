@@ -91,6 +91,9 @@ fi
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     inputs+=(stage/lib/private/libleveldb.so.1)
 fi
+if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
+    inputs+=(stage/lib/nova-lm/libnova-vulkan.so)
+fi
 release_id=$(
     cd -- "$build"
     {
@@ -112,6 +115,9 @@ if [[ ! -d "$release" ]]; then
     fi
     if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
         install -m 755 -- "$build/stage/lib/private/libleveldb.so.1" "$pending/lib/private/libleveldb.so.1"
+    fi
+    if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
+        install -Dm755 -- "$build/stage/lib/nova-lm/libnova-vulkan.so" "$pending/lib/nova-lm/libnova-vulkan.so"
     fi
     mv -T -- "$pending" "$release"
 fi

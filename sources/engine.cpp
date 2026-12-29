@@ -538,6 +538,7 @@ private:
             api_.set_property(session, "nova_learn_off", privateApp(ic->program()) ? "1" : "");
             api_.set_property(session, "nova_plugins_gen", std::to_string(settingsRevision_).c_str());
             api_.set_property(session, "nova_overview_mode", "auto");
+            api_.set_property(session, "nova_lm_inference", setting("inference_backend", "cpu").c_str());
             api_.set_property(session, "nova_lm_input_style", setting("input_style", "").c_str());
             api_.set_property(session, "nova_lm_auto_fix", setting("auto_fix_chars", "").c_str());
             if (current.settingsRevision != settingsRevision_) {

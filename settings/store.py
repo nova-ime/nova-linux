@@ -458,6 +458,9 @@ class Store:
                 publish(previous)
             raise
 
+    def has_vulkan(self):
+        return (self.shared.resolve().parent / "lib/nova-lm/libnova-vulkan.so").is_file()
+
     def model_properties(self, config, enabled):
         """The primary model is the one chosen in settings; a reranker is any enabled reranker plugin."""
         properties = dict.fromkeys(MODEL_PROPERTIES, "")

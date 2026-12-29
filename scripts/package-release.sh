@@ -63,6 +63,9 @@ if [[ "$mode" == --nova-panel ]]; then
     install -m644 "$build/stage/classicui.conf" "$bundle/.build/stage/"
     install -m644 "$root/.deps/fcitx5/LICENSES/LGPL-2.1-or-later.txt" "$bundle/licenses/fcitx5.txt"
 fi
+if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
+    install -Dm755 "$build/stage/lib/nova-lm/libnova-vulkan.so" "$bundle/.build/stage/lib/nova-lm/libnova-vulkan.so"
+fi
 cp -R -- "$build/nova-data" "$bundle/.build/"
 for dependency in librime librime-lua ggml rime-prelude; do
     install -m644 "$root/.deps/$dependency/LICENSE" "$bundle/licenses/$dependency.txt"
