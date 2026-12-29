@@ -4,12 +4,12 @@
 
 认领时填写 GitHub 维护者和已验证的架构。发布后在 `packages` 登记 `nova_version`、`architecture`、`download_url` 和 `sha256`。版本与对应的 Release 一致，已有预发布包保留原有的 `-rc` 后缀。下载地址为可公开访问的 HTTPS 直链。
 
-当前共享方案和模型代码基于 [Nova macOS v1.0.6](https://github.com/nova-ime/nova-macos/tree/v1.0.6)。Linux 保留静态 ggml、加载线程回收和自然码键表覆盖。
+[upstream.json](../upstream.json) 固定共享代码的上游版本和市场提交。Linux 保留静态 CPU 后端、加载线程回收和自然码键表覆盖。
 
 ## 更新 Arch 安装包
 
-1. 从星语正式 tag 同步共享源码，更新 `upstream.json` 和 Nova 版本号。`upstream.json` 也记录用于同步校验器和测试插件的市场提交。
-2. 在 GitHub Actions 手动运行 **Publish Arch Linux port** 并填写 Linux tag。正式版使用上游 tag；候选版可追加 `-rc.N`。流程核对上游正式发布、源码提交和市场校验器，使用 Arch x86_64 构建。在独立容器以普通用户重验安装、输入、设置和市场插件后，发布安装包和 `SHA256SUMS`。
+1. 从两个平台共同发布的 tag 同步共享源码，更新 `upstream.json` 和 Nova 版本号。`upstream.json` 也记录用于同步校验器和测试插件的市场提交。
+2. 在 GitHub Actions 手动运行 **Publish Arch Linux port** 并填写 Linux tag。正式版使用上游 tag，候选版可追加 `-rc.N`。测试版使用两端一致的 `-beta.N` tag。两种预发布都不会被标记为最新版。流程核对上游发布渠道、源码提交和市场校验器，使用 Arch x86_64 构建。在独立容器以普通用户重验安装、输入、设置和市场插件后，发布安装包和 `SHA256SUMS`。
 3. 发布流程把已验收的安装包、`SHA256SUMS` 和独立安装脚本上传到阿里云 OSS。验证公开下载后，在 Release 说明加入镜像链接，并更新 `ports.json` 中的 `arch` 和 `arch-mirror`。
 4. 检查仓库默认分支上的索引和官网链接。
 

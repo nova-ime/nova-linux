@@ -15,6 +15,19 @@ Arch 移植基于 Fcitx 5，使用 Nova 彩色候选窗，CPU 需支持 AVX2。�
 
 Ubuntu 和 Debian 的最小实现使用 Fcitx 5 普通候选窗，CI 验证构建、安装升级和 IBus 输入。
 
+## 开发版
+
+当前 `nova` 分支跟进 [macOS](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.14) 和 [Windows](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.14) 的 `v1.0.6.3-beta.14`。下方安装命令仍指向 Linux 正式版 `v1.0.6`。要试用以下功能，请按[源码构建说明](INSTALL.md)安装开发版。
+
+| 功能 | 使用方法 |
+| --- | --- |
+| 本地词库与短语 | 在「插件」导入搜狗细胞词库、Rime 词库或文本词表。在「高级」管理短语、恢复屏蔽的词条。 |
+| 皮肤工坊 | 在「外观」预览主题，确认后点「应用主题」。[Linux 版工坊](https://github.com/Hikari16665/Nova-skin-studio-linux) 可单独安装。 |
+| 离线听写 | 在「插件」下载语音包，到「语音」启用。按住右 Alt 说话，松开上屏，Esc 取消。 |
+| 推理后端 | 默认使用 CPU。含 Vulkan 模块的构建可在「高级」选择核显或独显优先。 |
+
+更多说明见[设置与使用](docs/usage.md)和[插件说明](plugins/README.md)。
+
 ## Arch Linux 安装
 
 按 [安装包说明](package/README.md) 安装 Arch 系统依赖后，任选一种方式，以普通用户安装 `v1.0.6`。
@@ -77,7 +90,8 @@ Ubuntu 和 Debian 的最小实现使用 Fcitx 5 普通候选窗，CI 验证构�
 ## 致谢
 
 - [Nova 星语和 `nova-ui`](https://github.com/nova-ime/nova-macos)
-- [Nova 模型](https://github.com/nova-ime/nova-model)
+- [Nova 模型](https://github.com/nova-ime/nova-model) · [ONNX Runtime](https://github.com/microsoft/onnxruntime)
+- [星语皮肤工坊](https://github.com/Violet-Ever86/Nova-skin-studio) · [Linux 移植](https://github.com/Hikari16665/Nova-skin-studio-linux)
 - [Fcitx 5](https://github.com/fcitx/fcitx5) · [librime](https://github.com/rime/librime) · [librime-lua](https://github.com/hchunhui/librime-lua) · [ggml](https://github.com/ggml-org/ggml)
 - [万象拼音词库](https://github.com/amzxyz/rime-wanxiang)（CC BY 4.0）
 
