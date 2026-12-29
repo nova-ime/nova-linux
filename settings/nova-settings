@@ -91,7 +91,7 @@ class Settings(Gtk.Application):
             self.window.set_child(outer)
             self.pages = {}
             for key, title in [("input", "输入方式"), ("options", "选项"), ("look", "外观"),
-                               ("plugins", "插件"), ("help", "使用说明"), ("advanced", "高级"),
+                               ("plugins", "插件"), ("voice", "语音"), ("help", "使用说明"), ("advanced", "高级"),
                                ("about", "关于")]:
                 panel = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
                 self.stack.add_titled(panel, key, title)
@@ -175,6 +175,7 @@ class Settings(Gtk.Application):
             self.options_page(self.panel("options"))
             self.look_page(self.panel("look"))
             self.plugin_page(self.panel("plugins"))
+            self.voice_page(self.panel("voice"))
             self.help_page(self.panel("help"))
             self.advanced_page(self.panel("advanced"))
             self.about_page(self.panel("about"))
@@ -329,6 +330,42 @@ class Settings(Gtk.Application):
 
         dialog.connect("response", response)
         dialog.present()
+
+    def voice_page(self, panel):
+        panel.append(label("离线语音输入", "title-2"))
+        packs = self.choices({"voice"})
+        current = self.config.get("voice_pack", "")
+        recorder = next((name for name in ("pw-record", "parec", "arecord") if shutil.which(name)), None)
+        if packs:
+            self.choose(panel, "语音模型", packs, current, lambda pid: self.set_value("voice_pack", pid))
+        else:
+            panel.append(label("请先在插件市场安装并启用离线语音模型包（约 420 MiB）。"))
+        buttons = box()
+        buttons.append(button("管理语音模型…", lambda: self.browse("voice")))
+        buttons.append(button("获取整句模型…", lambda: self.browse("model")))
+        panel.append(buttons)
+        if recorder is None:
+            panel.append(label("没有找到录音命令。请安装 PipeWire 的 pw-record、PulseAudio 的 parec 或 ALSA 的 arecord。"))
+        else:
+            panel.append(label(f"录音工具  {recorder} · 16 kHz 单声道", "dim-label"))
+
+        def checkbox(key, title, default, available=True):
+            control = Gtk.CheckButton(label=title, active=bool(self.config.get(key, default)))
+            control.set_sensitive(available)
+            control.connect("toggled", lambda w: self.set_value(key, w.get_active()))
+            panel.append(control)
+
+        checkbox("voice_enabled", "启用离线听写", False, bool(recorder and packs))
+        self.choose(panel, "按住说话", {"right_alt": "右 Alt", "right_ctrl": "右 Ctrl"},
+                    self.config.get("voice_hotkey", "right_alt"), lambda key: self.set_value("voice_hotkey", key))
+        checkbox("voice_polish", "自动断句、数字格式化与口误整理", True)
+        checkbox("voice_learned", "用个人学词库辅助纠错", True)
+        if "nova-1-ultra" in self.config.get("voice_models", {}):
+            checkbox("voice_ultra", "使用 Nova-1 Ultra 复核听写结果", False)
+        panel.append(label("按住 0.2 秒开始，看到音量条后说话。松开上屏，按 Esc 或切换窗口取消。"
+                           "如果右 Alt 用来输入特殊字符，请改用右 Ctrl。", "dim-label"))
+        panel.append(label("语音和文本仅在本机处理，不保存录音。启用个人词库后，"
+                           "可配合 Nova-1 Large 或 Ultra 从近期学词中检索相近读音。", "dim-label"))
 
     def plugin_page(self, panel):
         if self.market is not None:

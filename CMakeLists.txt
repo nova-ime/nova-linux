@@ -44,7 +44,7 @@ target_compile_definitions(nova-rime PRIVATE NOVA_VERSION="${NOVA_RELEASE}")
 target_link_libraries(nova-rime PRIVATE rime-static)
 target_include_directories(nova-rime PUBLIC sources "${NOVA_DEPS}/librime/src")
 
-add_library(nova MODULE sources/engine.cpp sources/font-support.cpp "${NOVA_UI}/src/rime_glue.cc")
+add_library(nova MODULE sources/engine.cpp sources/font-support.cpp sources/voice.cpp "${NOVA_UI}/src/rime_glue.cc")
 target_link_libraries(nova PRIVATE Fcitx5::Core Fcitx5::Config nova-rime nova-layout
     Fcitx5::Module::Notifications Fontconfig::Fontconfig yaml-cpp::yaml-cpp)
 target_link_options(nova PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:-z,defs" "LINKER:-z,nodelete")
@@ -54,6 +54,22 @@ set_target_properties(nova PROPERTIES INSTALL_RPATH "$ORIGIN/private")
 add_executable(nova-deploy sources/deploy.cpp)
 target_link_libraries(nova-deploy PRIVATE nova-rime)
 set_target_properties(nova-deploy PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/private")
+
+# Keep libonnxruntime and microphone handling outside fcitx5.
+set(NOVA_ORT "${NOVA_DEPS}/onnxruntime-linux-x64-1.23.2")
+add_library(nova-onnxruntime SHARED IMPORTED)
+set_target_properties(nova-onnxruntime PROPERTIES
+    IMPORTED_LOCATION "${NOVA_ORT}/lib/libonnxruntime.so.1.23.2"
+    INTERFACE_INCLUDE_DIRECTORIES "${NOVA_ORT}/include")
+add_executable(nova-voice-engine nova-voice/engine/main.cc)
+target_compile_definitions(nova-voice-engine PRIVATE NOVA_EMBEDDED_GGML)
+target_include_directories(nova-voice-engine PRIVATE "${NOVA_LM_SOURCE_DIR}")
+target_link_libraries(nova-voice-engine PRIVATE nova-onnxruntime ggml::ggml ${CMAKE_DL_LIBS})
+set_target_properties(nova-voice-engine PROPERTIES INSTALL_RPATH "$ORIGIN/../lib/private")
+install(TARGETS nova-voice-engine RUNTIME DESTINATION bin)
+install(PROGRAMS nova-voice/nova-voice DESTINATION bin)
+install(FILES "${NOVA_ORT}/lib/libonnxruntime.so.1.23.2" DESTINATION lib/private RENAME libonnxruntime.so.1)
+install(FILES "${NOVA_ORT}/LICENSE" "${NOVA_ORT}/ThirdPartyNotices.txt" DESTINATION licenses/onnxruntime)
 
 if(BUILD_TESTING)
     add_executable(nova-smoke tests/fcitx-smoke.cpp)

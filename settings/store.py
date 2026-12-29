@@ -399,12 +399,16 @@ class Store:
         if path is not None and ("\n" in str(path) or "\r" in str(path)):
             raise ValueError("主题路径不能包含换行。")
         config["theme_path"] = str(path) if path else ""
-        voice = next((p for p in enabled.values() if p.type == "voice"), None)
-        config["voice_dir"] = self.plugin_dir(voice) if voice else ""
-        if not voice:
+        voices = {p.id: p for p in enabled.values() if p.type == "voice"}
+        voice = voices.get(config.get("voice_pack")) or next(iter(voices.values()), None)
+        if not voice or (config.get("voice_pack") and voice.id != config["voice_pack"]):
             config["voice_enabled"] = False
+        config["voice_pack"] = voice.id if voice else ""
+        config["voice_dir"] = self.plugin_dir(voice) if voice else ""
         config["voice_models"] = {p.id: self.plugin_dir(p) for p in enabled.values()
                                   if p.type == "model" and p.id in {"nova-1-large", "nova-1-ultra"}}
+        if "nova-1-ultra" not in config["voice_models"]:
+            config["voice_ultra"] = False
         with self.sync_fonts(enabled) as generation:
             config["font_set"] = generation
             atomic_text(self.settings, json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n")

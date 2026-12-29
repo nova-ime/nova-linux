@@ -1,0 +1,375 @@
+#!/usr/bin/python3 -IB
+"""Linux push-to-talk helper. Only stdin, a private socket from Fcitx, controls recording."""
+
+from array import array
+from collections import deque
+from contextlib import contextmanager
+import json
+import math
+import os
+from pathlib import Path
+from queue import Empty, Full, Queue
+import select
+import shutil
+import socket
+import subprocess
+from threading import Thread
+import time
+
+RATE = 16000
+FRAME = RATE // 50
+IDLE = 300
+# All backends produce raw, mono 16 kHz little-endian samples. ALSA commonly
+# supports signed 16-bit PCM but not float32 on the default capture device.
+RECORDERS = (
+    ("pw-record", "--raw", "--format=f32", "--rate=16000", "--channels=1", "--latency=40ms", "-"),
+    ("parec", "--raw", "--format=float32le", "--rate=16000", "--channels=1", "--latency-msec=40"),
+    ("arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "16000", "-c", "1"),
+)
+
+
+class VoiceError(Exception):
+    pass
+
+
+def vocabulary(path):
+    """Match NovaVoiceApp/LearnedVocab.swift without writing to the learning database."""
+    try:
+        with path.open("rb") as source:
+            source.seek(max(0, os.fstat(source.fileno()).st_size - 1024**2))
+            lines = source.read().decode("utf-8", errors="ignore").splitlines()
+    except OSError:
+        return ""
+    words = {}
+    for line in reversed(lines):
+        fields = line.split("\t")
+        if len(fields) < 2 or (len(fields) >= 4 and fields[3] == "1"):
+            continue
+        word = fields[1]
+        if 2 <= len(word) <= 6 and all("\u4e00" <= c <= "\u9fff" for c in word):
+            words[word] = None
+            if len(words) >= 256:
+                break
+    return " ".join(words)
+
+
+def command(data, options):
+    if options.get("voice_enabled") is not True or not options.get("voice_dir"):
+        raise VoiceError("请先在星语设置中启用听写")
+    directory = Path(options["voice_dir"])
+    required = ("model.int8.onnx", "tokens.txt", "silero_vad.onnx")
+    if not all((directory / name).is_file() for name in required):
+        raise VoiceError("语音模型不完整，请在插件市场重新安装")
+    args = [data / "nova-tools/nova-voice-engine", "--models-dir", directory,
+            "--charmap", data / "nova-data/nova_lm/charmap.tsv"]
+    for size in ("large", "ultra"):
+        model = options.get("voice_models", {}).get("nova-1-" + size)
+        if model and (Path(model) / "model.gguf").is_file():
+            args.extend(["--lm-" + size, Path(model) / "model.gguf"])
+    return args
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+class Engine:
+    def __init__(self):
+        self.process = None
+
+    def start(self, args):
+        if self.process and (self.process.poll() is not None or args != self.process.args):
+            self.close()
+        if self.process is None:
+            self.process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL)
+            return True
+        return False
+
+    def close(self):
+        if self.process:
+            stop(self.process)
+            self.process.stdin.close()
+            self.process.stdout.close()
+            self.process = None
+
+    def read(self):
+        line = self.process.stdout.readline(131072)
+        if not line.endswith(b"\n"):
+            raise VoiceError("语音引擎已退出，请检查模型包")
+        result = json.loads(line)
+        if result.get("error") not in (None, "short", "silent", "empty"):
+            raise VoiceError("离线识别失败，请检查模型包")
+        return result
+
+    def call(self, request, pcm=None):
+        header = json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(header) > 16384:
+            raise VoiceError("语音内容过长，请分段听写")
+        stream = self.process.stdin
+        stream.write(header + b"\n")
+        if pcm is not None:
+            stream.write(pcm)
+        stream.flush()
+        return self.read()
+
+
+class Splitter:
+    """Use the same 20 ms pause detector and 8–10 s fallback as Audio.swift."""
+
+    def __init__(self):
+        self.pending = array("f")
+        self.reset()
+
+    def reset(self):
+        self.cursor = self.quiet = self.boundary = 0
+        self.minimum = math.inf
+
+    def push(self, samples):
+        self.pending.extend(samples)
+        while self.cursor + FRAME <= len(self.pending):
+            frame = self.pending[self.cursor:self.cursor + FRAME]
+            energy = sum(x * x for x in frame) / FRAME
+            self.quiet = self.quiet + 1 if energy < 0.000016 else 0
+            self.cursor += FRAME
+            if self.cursor >= 400 * FRAME and energy <= self.minimum:
+                self.minimum = energy
+                self.boundary = self.cursor - FRAME // 2
+            paused = self.cursor >= 150 * FRAME and self.quiet >= 20
+            if not paused and self.cursor < 500 * FRAME:
+                continue
+            cut = self.cursor - 10 * FRAME
+            if not paused:
+                cut = min(self.boundary, cut)
+            yield self.pending[:cut]
+            del self.pending[:cut]
+            self.reset()
+
+
+class Transcript:
+    def __init__(self, engine, options, learned):
+        self.engine = engine
+        self.options = options
+        self.custom = learned
+        self.parts = []
+        self.context = ""
+        self.pending = None
+        self.preencoded = 0
+        self.routed = False
+
+    def resolve(self, right, selection=None):
+        if not self.pending:
+            return
+        raw, alt, left = self.pending
+        self.pending = None
+        chosen = raw
+        if alt or self.custom:
+            if not selection:
+                selection = self.engine.call({"semantic": dict(raw=raw, alt=alt or raw, left=left,
+                                                                right=right, custom=self.custom,
+                                                                ultra=self.options.get("voice_ultra", False))})
+            if selection.get("useAlt"):
+                chosen = selection.get("text") or alt or raw
+        self.parts.append(chosen)
+
+    def segment(self, pcm, tail=False):
+        if len(pcm) < 2400:
+            return
+        request = dict(samples=len(pcm), tail=tail, streamX=self.preencoded > 0, custom=self.custom,
+                       ultra=self.options.get("voice_ultra", False))
+        if self.pending and self.pending[1]:
+            request.update(zip(("pendingRaw", "pendingAlt", "pendingLeft"), self.pending))
+        self.preencoded = 0
+        result = self.engine.call(request, pcm)
+        raw = result.get("raw", "")
+        if not raw:
+            return
+        self.routed |= bool(result.get("routed"))
+        self.resolve(raw[:16], result.get("prevSelection"))
+        self.pending = (raw, result.get("alternate"), self.context)
+        self.context = (self.context + raw)[-32:]
+        return ("".join(self.parts[-2:]) + raw)[-32:]
+
+    def preencode(self, pending):
+        if self.routed and len(pending) - self.preencoded >= 4800:
+            delta = pending[self.preencoded:]
+            reply = self.engine.call(dict(preencode=len(delta), reset=int(self.preencoded == 0)), delta)
+            if reply.get("ok"):
+                self.preencoded = len(pending)
+
+    def finish(self):
+        self.resolve("")
+        if self.parts and self.options.get("voice_polish", True):
+            return self.engine.call({"polish": {"parts": self.parts, "final": True}})["text"]
+        return "".join(self.parts)
+
+
+def transcribe(engine, cold, options, user, audio, replies):
+    try:
+        if cold and not engine.read().get("ready"):
+            raise VoiceError("无法加载语音模型")
+        learned = vocabulary(user / "nova_learned.txt") if options.get("voice_learned", True) else ""
+        transcript = Transcript(engine, options, learned)
+        splitter = Splitter()
+        while (pcm := audio.get()) is not None:
+            for phrase in splitter.push(pcm):
+                if preview := transcript.segment(phrase):
+                    replies.put(("preview", preview))
+            transcript.preencode(splitter.pending)
+        transcript.segment(splitter.pending, tail=True)
+        replies.put(("text", transcript.finish()))
+    except VoiceError as error:
+        replies.put(("error", str(error)))
+    except Exception:
+        replies.put(("error", "语音识别失败，请检查模型包"))
+
+
+@contextmanager
+def recorder(channel):
+    process = None
+    try:
+        for args in RECORDERS:
+            if select.select([channel], [], [], 0)[0]:
+                yield None, False
+                return
+            if not shutil.which(args[0]):
+                continue
+            try:
+                process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.DEVNULL, bufsize=0)
+            except OSError:
+                continue
+            ready = select.select([channel, process.stdout], [], [], 1.5)[0]
+            if channel in ready:
+                yield None, False
+                return
+            if process.stdout in ready and process.poll() is None:
+                yield process.stdout, args[0] == "arecord"
+                return
+            stop(process)
+            process.stdout.close()
+        raise VoiceError("无法打开麦克风，请检查录音权限和音频服务")
+    finally:
+        if process:
+            stop(process)
+            process.stdout.close()
+
+
+def send(channel, kind, text):
+    packet = kind.encode() + text.encode()
+    if len(packet) > 65536:
+        raise VoiceError("听写内容过长，请分段输入")
+    try:
+        channel.sendall(packet, socket.MSG_DONTWAIT)
+    except BlockingIOError:
+        if kind != "S":
+            raise
+
+
+def capture(channel, audio, replies):
+    preview = ""
+    levels = deque([0] * 8, maxlen=8)
+    last = 0
+    start = time.monotonic()
+    send(channel, "S", "正在启动听写…")
+    with recorder(channel) as (stream, signed):
+        if stream is None:
+            return channel.recv(32) == b"finish"
+        received = start
+        carry = b""
+        while True:
+            readable = select.select([channel, stream], [], [], 0.2)[0]
+            if channel in readable:
+                return channel.recv(32) == b"finish"
+            if not replies.empty():
+                kind, preview = replies.get_nowait()
+                if kind == "error":
+                    raise VoiceError(preview)
+            now = time.monotonic()
+            if now - received > 4 or now - start > 300:
+                raise VoiceError("录音超时，请重新按住听写键")
+            if stream not in readable:
+                continue
+            chunk = os.read(stream.fileno(), 4096)
+            if not chunk:
+                raise VoiceError("麦克风连接已断开")
+            received = now
+            chunk = carry + chunk
+            step = 2 if signed else 4
+            n = len(chunk) // step * step
+            carry = chunk[n:]
+            if not n:
+                continue
+            pcm = array("f", (v / 32768 for v in array("h", chunk[:n]))) if signed else array("f", chunk[:n])
+            try:
+                audio.put_nowait(pcm)
+            except Full:
+                raise VoiceError("识别速度不足，请缩短听写时间") from None
+            if now - last >= 0.08:
+                rms = math.sqrt(sum(x * x for x in pcm) / len(pcm))
+                levels.append(min(7, int(rms * 65)) if math.isfinite(rms) else 0)
+                bars = "".join("▁▂▃▄▅▆▇█"[value] for value in levels)
+                send(channel, "S", f"听写中  {bars}  {preview or '松开上屏 · Esc 取消'}")
+                last = now
+
+
+def listen(channel, data, engine):
+    user = data / "nova"
+    options = json.loads((user / "settings.json").read_text(encoding="utf-8"))
+    cold = engine.start(command(data, options))
+    audio, replies = Queue(maxsize=512), Queue()
+    thread = Thread(target=transcribe, args=(engine, cold, options, user, audio, replies), daemon=True)
+    thread.start()
+    try:
+        if not capture(channel, audio, replies):
+            return False
+        audio.put(None, timeout=1)
+        send(channel, "S", "正在整理…")
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            if select.select([channel], [], [], 0)[0]:
+                return False
+            try:
+                kind, value = replies.get(timeout=0.05)
+            except Empty:
+                continue
+            if kind == "text":
+                send(channel, "T", value)
+                return True
+            if kind == "error":
+                raise VoiceError(value)
+        raise VoiceError("离线识别超时，请重试")
+    finally:
+        if thread.is_alive():
+            try:
+                audio.put_nowait(None)
+            except Full:
+                pass
+
+
+def serve(channel, data):
+    engine = Engine()
+    try:
+        while select.select([channel], [], [], IDLE)[0]:
+            if channel.recv(32) != b"start" or not listen(channel, data, engine):
+                break
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    except (OSError, ValueError, KeyError, TypeError, Full, VoiceError) as error:
+        try:
+            send(channel, "E", str(error) if isinstance(error, VoiceError) else "请检查离线听写组件及模型包")
+        except OSError:
+            pass
+    finally:
+        engine.close()
+
+
+if __name__ == "__main__":
+    with socket.socket(fileno=0) as control:
+        serve(control, Path(__file__).absolute().parent.parent)

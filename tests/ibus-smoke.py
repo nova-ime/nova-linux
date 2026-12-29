@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from datetime import date
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -126,6 +127,123 @@ def verify_market(store, market, context, commits, preedits):
     print("nova: market symbols, date, emoji, pending punctuation, idle hooks and live disabling passed")
 
 
+def prepare_voice(store, env, voice_pack, voice_sample):
+    # Never expose a real capture program to the test session.
+    fixtures = store.data.parent / "voice-fixture"
+    fixtures.mkdir()
+    env["NOVA_VOICE_FIXTURE"] = str(fixtures)
+    for name in ("pw-record", "parec", "arecord"):
+        path = fixtures / name
+        shutil.copyfile(Path(__file__).with_name("voice-fixture.py"), path)
+        path.chmod(0o755)
+    env["PATH"] = f"{fixtures}:{env['PATH']}"
+    if voice_pack and voice_sample:
+        shutil.copyfile(voice_sample, fixtures / "test.pcm")
+        store.import_plugin(voice_pack)
+    else:
+        engine = store.data / "nova-tools/nova-voice-engine"
+        engine.unlink()
+        engine.symlink_to(fixtures / "pw-record")
+        plugin = fixtures / "voice-pack"
+        plugin.mkdir()
+        manifest = ("id: test-voice\ntype: voice\nname: Test\nversion: 1.0.0\n"
+                    "author: Nova\nlicense: Custom\nfiles:\n")
+        for name in ("model.int8.onnx", "tokens.txt", "silero_vad.onnx"):
+            (plugin / name).write_bytes(b"mock")
+            manifest += f"  {name}: {hashlib.sha256(b'mock').hexdigest()}\n"
+        (plugin / "manifest.yaml").write_text(manifest)
+        store.import_plugin(plugin)
+    (store.user / "nova_learned.txt").write_text("a\t词块\t1\t0\nb\t无效\t1\t1\nc\t星语\t2\t0\n")
+
+
+def verify_voice(store, context, commits, properties):
+    root = store.data.parent / "voice-fixture"
+    marker = root / "listening"
+    inference = root / "inference"
+    real = (root / "test.pcm").exists()
+    alt = (0xffea, 100)
+    ctrl = (0xffe4, 97)
+
+    def press(key, release=False):
+        context.ProcessKeyEvent(*key, RELEASE if release else 0)
+
+    def hold(key):
+        marker.unlink(missing_ok=True)
+        press(key)
+        wait_for(marker.is_file, "Holding the configured voice key did not start the fixture recorder", seconds=12)
+
+    def no_recording(key, *, quick=False):
+        marker.unlink(missing_ok=True)
+        press(key)
+        if not quick:
+            time.sleep(0.45)
+        press(key, True)
+        time.sleep(0.28)
+        if marker.exists():
+            raise RuntimeError("Voice recorder started in a protected context or for a modifier tap")
+
+    def purpose(value):
+        properties.Set(f"{IBUS}.InputContext", "ContentType",
+                       dbus.Struct((dbus.UInt32(value), dbus.UInt32(0)), signature="uu"))
+
+    context.Reset()
+    commits.clear()
+    no_recording(alt)
+    with store.edit() as config:
+        config["voice_enabled"] = True
+    no_recording(alt, quick=True)
+    purpose(8)  # GTK_INPUT_PURPOSE_PASSWORD
+    no_recording(alt)
+    purpose(0)
+    hold(alt)
+    press((0xff1b, 1))  # Esc
+    press((0xff1b, 1), True)
+    press(alt, True)
+    hold(alt)
+    context.FocusOut()
+    context.FocusIn()
+    press(alt, True)
+    hold(alt)
+    purpose(8)
+    purpose(0)
+    press(alt, True)
+    if not real:
+        inference.unlink(missing_ok=True)
+        hold(alt)
+        press(alt, True)
+        wait_for(inference.is_file, "No recording was sent for recognition")
+        context.FocusOut()
+        context.FocusIn()
+    with store.edit() as config:
+        config["voice_hotkey"] = "right_ctrl"
+    no_recording(alt)
+    while GLib.MainContext.default().pending():
+        GLib.MainContext.default().iteration(False)
+    if commits:
+        raise RuntimeError(f"Cancelled or unfocused voice leaked into the client: {commits!r}")
+    hold(ctrl)
+    press(ctrl, True)
+    wait_for(lambda: bool(commits), "Voice did not commit after key release", seconds=30)
+    if real:
+        if len(commits) != 1 or "输入" not in commits[0]:
+            raise RuntimeError(f"Unexpected offline transcription: {commits!r}")
+        print("nova: speech sample through the real offline engine:", commits[0])
+    elif commits != ["星语输入法。"]:
+        raise RuntimeError(f"Unexpected voice output: {commits!r}")
+    if not real:
+        commits.clear()
+        with store.edit() as config:
+            config["voice_polish"] = False
+        hold(ctrl)
+        press(ctrl, True)
+        wait_for(lambda: commits == ["星语输入法"], "Warm worker did not reload the polish setting")
+    store.change_plugin(store.read()["voice_pack"], False)
+    if store.read().get("voice_enabled"):
+        raise RuntimeError("Voice remains enabled without a model")
+    no_recording(ctrl)
+    print("nova: voice activation, release, Esc, privacy, focus, late responses and live options passed")
+
+
 def verify_input(bus, with_rime, aux=None, store=None, market=None):
     controller = dbus.Interface(bus.get_object("org.fcitx.Fcitx5", "/controller"), CONTROLLER)
     ibus = dbus.Interface(bus.get_object(IBUS, "/org/freedesktop/IBus"), IBUS)
@@ -192,6 +310,8 @@ def verify_input(bus, with_rime, aux=None, store=None, market=None):
 
     if market is not None:
         verify_market(store, market, context, commits, preedits)
+        properties = dbus.Interface(bus.get_object(IBUS, path), dbus.PROPERTIES_IFACE)
+        verify_voice(store, context, commits, properties)
     context.FocusOut()
 
 
@@ -201,7 +321,11 @@ def main():
     parser.add_argument("--installer", type=Path, help="install an extracted release bundle using its default mode")
     parser.add_argument("--wubi-aux", action="store_true", help="locally rebuild and use the bundled Wubi auxiliary dictionary")
     parser.add_argument("--market-dir", type=Path, help="test import and live use of plugins from nova-plugins/plugins")
+    parser.add_argument("--voice-pack", type=Path, help="use the real local .novaplugin voice pack")
+    parser.add_argument("--voice-sample", type=Path, help="test .f32le PCM (16 kHz mono) with the real engine")
     args = parser.parse_args()
+    if bool(args.voice_pack) != bool(args.voice_sample) or (args.voice_pack and not args.market_dir):
+        parser.error("--voice-pack and --voice-sample require each other and --market-dir")
     root = Path(__file__).resolve().parents[1]
     DBusGMainLoop(set_as_default=True)
 
@@ -224,6 +348,7 @@ def main():
         profile.extend(("[GroupOrder]", "0=Test"))
         (config / "profile").write_text("\n".join(profile) + "\n", encoding="utf-8")
 
+        os.environ.update(HOME=temp, XDG_DATA_HOME=str(directory / "share"), XDG_CACHE_HOME=str(directory / "cache"))
         env = dict(os.environ, FCITX_DATA_HOME=str(directory / "data"),
                    FCITX_CONFIG_HOME=str(config), XDG_DATA_HOME=str(directory / "share"),
                    XDG_CONFIG_HOME=str(directory / "xdg-config"), XDG_RUNTIME_DIR=str(runtime),
@@ -237,6 +362,8 @@ def main():
             sys.path.insert(0, str(directory / "data/nova-tools"))
             from store import Store
             store = Store(directory / "data")
+        if args.market_dir:
+            prepare_voice(store, env, args.voice_pack, args.voice_sample)
         if args.wubi_aux:
             store.select_aux("aux-wubi")
 

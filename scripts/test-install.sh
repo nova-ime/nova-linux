@@ -43,6 +43,8 @@ standard=$(readlink -- "$FCITX_DATA_HOME/nova-data")
 test -s "$standard/build/nova.prism.bin"
 test -x "$FCITX_DATA_HOME/nova-tools/nova-settings"
 test -x "$FCITX_DATA_HOME/nova-tools/nova-deploy"
+test -x "$FCITX_DATA_HOME/nova-tools/nova-voice"
+"$FCITX_DATA_HOME/nova-tools/nova-voice-engine" --self-test --charmap "$standard/nova_lm/charmap.tsv"
 test -s "$XDG_DATA_HOME/applications/org.novaime.Settings.desktop"
 test -s "$XDG_DATA_HOME/icons/hicolor/512x512/apps/fcitx-nova.png"
 "$temp/relocated/package/install.sh" --standard-panel

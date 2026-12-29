@@ -1,6 +1,7 @@
 #include "font-support.h"
 #include "panel-interface.h"
 #include "rime-runtime.h"
+#include "voice.h"
 
 #include <algorithm>
 #include <charconv>
@@ -246,7 +247,12 @@ public:
         : instance_(instance), runtime_(sharedData(), userData(), initialAuxBuild()),
           api_(runtime_.api()), stateFactory_([this](InputContext &) {
               return new State(api_);
-          }) {
+          }),
+          voice_(instance->eventLoop(), userData().parent_path() / "nova-tools/nova-voice",
+                 [this](InputContext *ic) { return allowVoice(ic); },
+                 [this](InputContext *ic, const std::string &text, bool complete) {
+                     voiceResult(ic, text, complete);
+                 }) {
         instance_->inputContextManager().registerProperty("nova-state", &stateFactory_);
         api_.start_maintenance(False);
         settingsAction_.setShortText("Nova 星语设置");
@@ -254,6 +260,13 @@ public:
         settingsAction_.registerAction("nova-settings", &instance_->userInterfaceManager());
         settingsAction_.connect<SimpleAction::Activated>([this](InputContext *) {
             startProcess({(userData().parent_path() / "nova-tools/nova-settings").string()});
+        });
+        capability_ = instance_->watchEvent(EventType::InputContextCapabilityChanged,
+                                              EventWatcherPhase::Default, [this](Event &event) {
+            auto *ic = static_cast<InputContextEvent &>(event).inputContext();
+            if (sensitive(ic)) {
+                voice_.cancel(ic);
+            }
         });
         focusOut_ = instance_->watchEvent(EventType::InputContextFocusOut,
                                            EventWatcherPhase::Default, [this](Event &event) {
@@ -263,6 +276,7 @@ public:
     }
 
     ~Nova() override {
+        capability_.reset();
         focusOut_.reset();
         stateFactory_.unregister();
     }
@@ -295,6 +309,7 @@ public:
     void keyEvent(const InputMethodEntry &entry, KeyEvent &event) override {
         auto *ic = event.inputContext();
         if (sensitive(ic)) {
+            voice_.cancel(ic);
             return;
         }
         const auto session = ensureSession(ic, entry.uniqueName() == "nova");
@@ -302,6 +317,12 @@ public:
             return;
         }
 
+        if (voiceEnabled_) {
+            const auto *pending = api_.get_input(session);
+            if (voice_.keyEvent(event, voiceCtrl_, !pending || !*pending)) {
+                return;
+            }
+        }
         auto states = event.rawKey().states() &
                       KeyStates{KeyState::Mod1, KeyState::CapsLock, KeyState::Shift,
                                 KeyState::Ctrl, KeyState::Super};
@@ -416,10 +437,12 @@ private:
         const auto path = userData() / "settings.json";
         std::error_code error;
         const auto modified = std::filesystem::last_write_time(path, error);
-        if (modified == settingsTime_) {
+        if (settingsLoaded_ && modified == settingsTime_) {
             return;
         }
         settingsTime_ = modified;
+        settingsLoaded_ = true;
+        voiceEnabled_ = false;
         try {
             if (error == std::errc::no_such_file_or_directory) {
                 settings_.reset();
@@ -429,6 +452,8 @@ private:
                     settings_.reset(config);
                 }
             }
+            voiceEnabled_ = !error && setting("voice_enabled", "") == "true" && !setting("voice_dir", "").empty();
+            voiceCtrl_ = setting("voice_hotkey", "") == "right_ctrl";
             fonts_.refresh(setting("font_set", ""));
             ++settingsRevision_;
         } catch (const YAML::Exception &exception) {
@@ -537,7 +562,42 @@ private:
         }
     }
 
+    bool allowVoice(InputContext *ic) {
+        if (!voiceEnabled_ || !ic->hasFocus() || sensitive(ic) || privateApp(ic->program())) {
+            return false;
+        }
+        const auto method = instance_->inputMethod(ic);
+        std::error_code error;
+        const auto modified = std::filesystem::last_write_time(userData() / "settings.json", error);
+        return (method == "nova" || method == "nova-zrm") && !error && modified == settingsTime_;
+    }
+
+    void voiceResult(InputContext *ic, const std::string &text, bool complete) {
+        auto &current = state(ic);
+        auto &panel = ic->inputPanel();
+        panel.reset();
+        current.content.reset();
+        if (!complete) {
+            // A status line outside the client preedit never enters the document.
+            struct Status {
+                std::string text;
+                NovaUIContent content{};
+            };
+            auto status = std::make_shared<Status>();
+            status->text = text;
+            status->content.preedit = status->text.c_str();
+            status->content.sel_location = -1;
+            current.content = std::shared_ptr<const NovaUIContent>(status, &status->content);
+            panel.setAuxUp(Text(text));
+        } else if (!text.empty() && current.session && allowVoice(ic)) {
+            ic->commitString(outputText(api_, current.session, text.c_str()));
+            instance_->resetCompose(ic);
+        }
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+
     void clear(InputContext *ic) {
+        voice_.cancel(ic);
         auto &current = state(ic);
         if (current.idleTimer) {
             current.idleTimer->setEnabled(false);
@@ -681,12 +741,16 @@ private:
     YAML::Node settings_;
     FontSupport fonts_;
     bool fontNoticeDone_ = false;
+    bool settingsLoaded_ = false;
+    bool voiceEnabled_ = false;
+    bool voiceCtrl_ = false;
     std::filesystem::file_time_type settingsTime_ = std::filesystem::file_time_type::min();
     std::size_t settingsRevision_ = 1;
     RimeRuntime runtime_;
     RimeApi &api_;
     FactoryFor<State> stateFactory_;
-    std::unique_ptr<HandlerTableEntry<EventHandler>> focusOut_;
+    Voice voice_;
+    std::unique_ptr<HandlerTableEntry<EventHandler>> focusOut_, capability_;
 };
 
 void Candidate::select(InputContext *ic) const {

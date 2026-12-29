@@ -10,6 +10,7 @@ case "$mode" in
 esac
 
 "$root/scripts/sources.sh"
+"$root/scripts/prepare-onnxruntime.sh"
 prefix=${NOVA_DEP_PREFIX:-}
 if [[ -d "$build/arch/usr" && -z "$prefix" ]]; then
     prefix="$build/arch/usr"

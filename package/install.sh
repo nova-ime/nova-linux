@@ -42,6 +42,8 @@ engine="$build/stage/lib/libnova.so"
 schema="$build/nova-data/build/nova.prism.bin"
 panel="$build/stage/lib/libnova-classicui.so"
 if [[ ! -f "$engine" || ! -f "$schema" || ! -x "$build/stage/bin/nova-deploy" ||
+      ! -x "$build/stage/bin/nova-voice" || ! -x "$build/stage/bin/nova-voice-engine" ||
+      ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
         ( ! -f "$panel" || ! -f "$build/stage/classicui.conf" ) ) ]]; then
     printf 'Build the requested version first with scripts/build.sh %s\n' "$mode" >&2
@@ -49,7 +51,7 @@ if [[ ! -f "$engine" || ! -f "$schema" || ! -x "$build/stage/bin/nova-deploy" ||
 fi
 
 if [[ -f "$root/package/target" ]]; then
-    modules=("$engine" "$build/stage/bin/nova-deploy")
+    modules=("$engine" "$build/stage/bin/nova-deploy" "$build/stage/bin/nova-voice-engine")
     if [[ "$mode" == --nova-panel ]]; then
         modules+=("$panel")
     fi
@@ -79,7 +81,8 @@ if [[ -e "$data_dir/nova-data" && ! -L "$data_dir/nova-data" ]]; then
     exit 1
 fi
 
-inputs=(stage/lib/libnova.so stage/bin/nova-deploy)
+inputs=(stage/lib/libnova.so stage/bin/nova-deploy stage/bin/nova-voice
+        stage/bin/nova-voice-engine stage/lib/private/libonnxruntime.so.1)
 applications="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mime="${XDG_DATA_HOME:-$HOME/.local/share}/mime"
 if [[ "$mode" == --nova-panel ]]; then
@@ -102,7 +105,8 @@ if [[ ! -d "$release" ]]; then
     mkdir -p "$pending/lib/private" "$pending/data" "$pending/bin"
     cp -R -- "$build/nova-data/." "$pending/data/"
     install -m 755 -- "$engine" "$pending/lib/libnova.so"
-    install -m 755 -- "$build/stage/bin/nova-deploy" "$pending/bin/nova-deploy"
+    install -m 755 -- "$build/stage/bin/"{nova-deploy,nova-voice,nova-voice-engine} "$pending/bin/"
+    install -m 644 -- "$build/stage/lib/private/libonnxruntime.so.1" "$pending/lib/private/"
     if [[ "$mode" == --nova-panel ]]; then
         install -m 755 -- "$panel" "$pending/lib/libnova-classicui.so"
     fi
@@ -143,8 +147,10 @@ put "$root/settings/scel2plugin.py" "$tools/scel2plugin.py" 644
 put "$root/settings/novaplugin.py" "$tools/novaplugin.py" 644
 put "$root/settings/market.py" "$tools/market.py" 644
 put "$root/settings/nova-settings" "$tools/nova-settings" 755
-ln -sfn -- "$release/bin/nova-deploy" "$runtime/.nova-deploy-link"
-mv -fT -- "$runtime/.nova-deploy-link" "$tools/nova-deploy"
+for tool in nova-deploy nova-voice nova-voice-engine; do
+    ln -sfn -- "$release/bin/$tool" "$runtime/.$tool-link"
+    mv -fT -- "$runtime/.$tool-link" "$tools/$tool"
+done
 desktop=$(mktemp -- "$applications/.nova-settings.XXXXXX")
 python3 - "$root/data/org.novaime.Settings.desktop" "$tools/nova-settings" "$desktop" <<'PYTHON'
 import sys

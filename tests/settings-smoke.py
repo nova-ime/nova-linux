@@ -229,7 +229,7 @@ def main():
     app.register()
     app.activate()
     require(app.window.get_visible(), "GTK settings window did not open")
-    require(len(app.pages) == 7, "A settings page is missing")
+    require(len(app.pages) == 8 and "voice" in app.pages, "A settings page is missing")
 
     store = app.store
     with tempfile.TemporaryDirectory() as directory:

@@ -18,7 +18,8 @@ mode=--nova-panel
 
 build="$root/.build"
 if [[ ! -x "$build/stage/bin/nova-deploy" || ! -s "$build/stage/lib/libnova.so" || ! -s "$build/nova-data/build/nova.prism.bin" ||
-      ! -s "$build/nova-data/nova_lm/gpt2.gguf" ||
+      ! -s "$build/nova-data/nova_lm/gpt2.gguf" || ! -x "$build/stage/bin/nova-voice" ||
+      ! -x "$build/stage/bin/nova-voice-engine" || ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
         ( ! -s "$build/stage/lib/libnova-classicui.so" || ! -s "$build/stage/classicui.conf" ) ) ]]; then
     printf 'Build the release payload first with scripts/build.sh %s\n' "$mode" >&2
@@ -49,7 +50,9 @@ install -m644 "$root/plugins/README.md" "$bundle/docs/plugins.md"
 install -m644 "$root/data/"{nova.conf,nova-zrm.conf,nova-addon.conf.in,org.novaime.Settings.desktop,novaplugin.xml} "$bundle/data/"
 install -m644 "$root/resources/brand/xingyu-512.png" "$bundle/resources/brand/"
 install -m755 "$build/stage/lib/libnova.so" "$bundle/.build/stage/lib/"
-install -m755 "$build/stage/bin/nova-deploy" "$bundle/.build/stage/bin/"
+install -m755 "$build/stage/bin/"{nova-deploy,nova-voice,nova-voice-engine} "$bundle/.build/stage/bin/"
+install -Dm644 "$build/stage/lib/private/libonnxruntime.so.1" "$bundle/.build/stage/lib/private/libonnxruntime.so.1"
+cp -R -- "$build/stage/licenses/onnxruntime" "$bundle/licenses/"
 install -m755 "$root/settings/nova-settings" "$bundle/settings/"
 install -m644 "$root/settings/"{store.py,novaplugin.py,market.py,scel2plugin.py} "$bundle/settings/"
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
