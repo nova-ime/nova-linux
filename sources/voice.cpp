@@ -180,31 +180,19 @@ bool Voice::keyEvent(KeyEvent &event, bool ctrl, bool mayStart) {
     const auto sym = key.sym();
     const bool trigger = ctrl ? sym == FcitxKey_Control_R
                               : sym == FcitxKey_Alt_R || sym == FcitxKey_ISO_Level3_Shift;
-    if (phase_ != Phase::Idle && (ic != context_.get() || phase_ == Phase::Notice)) {
+    if (phase_ != Phase::Idle && ic != context_.get()) {
         cancel(nullptr);
     }
-    if (phase_ != Phase::Idle && !trigger) {
-        if (!event.isRelease()) {
-            cancel(nullptr);
-            if (sym == FcitxKey_Escape) {
-                event.filterAndAccept();
-                return true;
-            }
-            return false;
-        }
-        return true;
-    }
-    if (!trigger) {
-        return false;
-    }
-    // Leave both halves of the modifier visible to clients. Short taps and
-    // normal AltGr/Ctrl combinations never open the microphone.
-    if (event.isRelease()) {
+    // Electron and Qt may move focus to the menu bar on Alt-up. Hold both
+    // halves of the modifier until we know whether this is speech or a chord.
+    if (event.isRelease() && pressed_.get() == ic && sym == pressKey_.sym()) {
+        pressed_ = {};
+        event.filterAndAccept();
         if (phase_ == Phase::Arming) {
             cancel(ic);
-            return true;
-        }
-        if (phase_ == Phase::Recording) {
+            ic->forwardKey(pressKey_, false, pressTime_);
+            ic->forwardKey(key, true, event.time());
+        } else if (phase_ == Phase::Recording) {
             if (!send("finish")) {
                 drop();
                 notice("无法完成离线听写");
@@ -212,20 +200,46 @@ bool Voice::keyEvent(KeyEvent &event, bool ctrl, bool mayStart) {
                 phase_ = Phase::Finishing;
                 timeout(50000000);
             }
-            return true;
         }
-        return phase_ != Phase::Idle;
-    }
-    if (phase_ != Phase::Idle) {
         return true;
     }
-    if (!mayStart || key.states().testAny(KeyStates{KeyState::Shift, KeyState::Super, KeyState::Super2,
-                                                     KeyState::Ctrl, KeyState::Mod1, KeyState::Mod5,
-                                                     KeyState::Repeat}) || !allowed_(ic)) {
+    if (phase_ == Phase::Notice) {
+        cancel(ic);
+    }
+    if (phase_ != Phase::Idle && !trigger) {
+        if (event.isRelease()) {
+            return true;
+        }
+        cancel(ic);
+        if (sym == FcitxKey_Escape) {
+            event.filterAndAccept();
+            return true;
+        }
+        if (pressed_.get() == ic) {
+            pressed_ = {};
+            ic->forwardKey(pressKey_, false, pressTime_);
+        }
         return false;
     }
+    if (!trigger || event.isRelease()) {
+        return false;
+    }
+    if (pressed_.get() == ic) {
+        event.filterAndAccept();
+        return true;
+    }
+    if (phase_ != Phase::Idle || !mayStart ||
+        key.states().testAny(KeyStates{KeyState::Shift, KeyState::Super, KeyState::Super2,
+                                       KeyState::Ctrl, KeyState::Mod1, KeyState::Mod5,
+                                       KeyState::Repeat}) || !allowed_(ic)) {
+        return false;
+    }
+    pressed_ = ic->watch();
+    pressKey_ = key;
+    pressTime_ = event.time();
     context_ = ic->watch();
     phase_ = Phase::Arming;
+    event.filterAndAccept();
     timeout(200000);
     return true;
 }

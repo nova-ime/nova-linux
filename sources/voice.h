@@ -38,6 +38,9 @@ private:
     Allowed allowed_;
     Result result_;
     fcitx::TrackableObjectReference<fcitx::InputContext> context_;
+    fcitx::TrackableObjectReference<fcitx::InputContext> pressed_;
+    fcitx::Key pressKey_;
+    int pressTime_ = 0;
     Phase phase_ = Phase::Idle;
     int fd_ = -1;
     std::unique_ptr<fcitx::EventSourceIO> io_;

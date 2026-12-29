@@ -165,12 +165,15 @@ def verify_voice(store, context, commits, properties):
     ctrl = (0xffe4, 97)
 
     def press(key, release=False):
-        context.ProcessKeyEvent(*key, RELEASE if release else 0)
+        modifier = 8 if key == alt else 4 if key == ctrl else 0
+        return context.ProcessKeyEvent(*key, (RELEASE | modifier) if release else 0)
 
     def hold(key):
         marker.unlink(missing_ok=True)
-        press(key)
+        if not press(key):
+            raise RuntimeError("The application received a voice trigger press")
         wait_for(marker.is_file, "Holding the configured voice key did not start the fixture recorder", seconds=12)
+        time.sleep(0.08)  # Let the helper drain the first complete audio frame.
 
     def no_recording(key, *, quick=False):
         marker.unlink(missing_ok=True)
@@ -191,10 +194,22 @@ def verify_voice(store, context, commits, properties):
     no_recording(alt)
     with store.edit() as config:
         config["voice_enabled"] = True
+    forwarded = []
+    context.connect_to_signal("ForwardKeyEvent", lambda sym, code, flags: forwarded.append((sym, flags)))
     no_recording(alt, quick=True)
+    wait_for(lambda: len(forwarded) >= 2, "A short Alt tap was swallowed")
+    if [sym for sym, _ in forwarded[:2]] != [alt[0], alt[0]] or not forwarded[1][1] & RELEASE:
+        raise RuntimeError("The modifier tap was not forwarded as a press/release pair")
     purpose(8)  # GTK_INPUT_PURPOSE_PASSWORD
     no_recording(alt)
     purpose(0)
+    if not real:
+        commits.clear()
+        hold(alt)
+        if not press(alt, True):
+            raise RuntimeError("Alt release would steal focus in a client with a menu bar")
+        wait_for(lambda: commits == ["星语输入法。"], "Alt voice did not commit")
+        commits.clear()
     hold(alt)
     press((0xff1b, 1))  # Esc
     press((0xff1b, 1), True)
@@ -222,7 +237,8 @@ def verify_voice(store, context, commits, properties):
     if commits:
         raise RuntimeError(f"Cancelled or unfocused voice leaked into the client: {commits!r}")
     hold(ctrl)
-    press(ctrl, True)
+    if not press(ctrl, True):
+        raise RuntimeError("The application received a voice trigger release")
     wait_for(lambda: bool(commits), "Voice did not commit after key release", seconds=30)
     if real:
         if len(commits) != 1 or "输入" not in commits[0]:
