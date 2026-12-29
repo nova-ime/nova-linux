@@ -103,6 +103,31 @@ def read_package(path):
     return files, manifest
 
 
+def read_theme(path, expected=None):
+    files, text = read_package(path)
+    manifest, errors, _ = novaplugin.check(files, text)
+    if errors or manifest.get("type") != "theme":
+        raise ValueError("\n".join(errors) or "需要主题插件。")
+    check_identity(manifest, expected)
+    return files, text
+
+
+def export_theme(plugin, destination):
+    """Keep the installed snapshot immutable, including its frame and image layers."""
+    if destination.suffix.lower() != ".novaplugin":
+        raise ValueError("请使用 .novaplugin 文件名。")
+    if destination.resolve().is_relative_to(plugin.path.resolve()):
+        raise ValueError("请在已安装的插件目录之外保存副本。")
+    files, manifest = read_theme(plugin.path)
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".nova-export-") as work:
+        temporary = Path(work) / "theme.novaplugin"
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.yaml", manifest)
+            for name, data in files.items():
+                archive.writestr(name, data)
+        temporary.replace(destination)
+
+
 def builtin_fuzzy_pairs(path):
     """Only migrate algebra plugins fully expressible by the built-in switches."""
     pairs = set()
@@ -599,7 +624,7 @@ class Store:
 
             snapshot(self.user / "plugins" / pid, fingerprint, populate)
             config.setdefault("imported", {})[pid] = fingerprint
-            config.setdefault("enabled", {})[pid] = True
+            config.setdefault("enabled", {})[pid] = self.enabled(config, old) if expected and old else True
         return manifest["name"], warnings
 
     def import_large(self, source, kind, expected):
@@ -637,7 +662,7 @@ class Store:
 
                 snapshot(self.user / "plugins" / pid, fingerprint, populate)
                 config.setdefault("imported", {})[pid] = fingerprint
-                config.setdefault("enabled", {})[pid] = True
+                config.setdefault("enabled", {})[pid] = self.enabled(config, old) if expected and old else True
         return manifest["name"], warnings
 
     def upgrade(self, previous_shared=None):

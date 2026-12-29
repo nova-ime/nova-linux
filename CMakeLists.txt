@@ -55,6 +55,17 @@ add_library(nova-layout STATIC
 target_include_directories(nova-layout PUBLIC "${NOVA_UI}/include")
 target_compile_options(nova-layout PRIVATE -ffp-contract=off)
 
+option(NOVA_PREVIEW "Build the native Nova candidate window preview" OFF)
+if(NOVA_PREVIEW)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PANGOCAIRO REQUIRED IMPORTED_TARGET pangocairo)
+    add_executable(nova-preview sources/preview.cpp
+        "${NOVA_UI}/linux/classic-panel.cpp" "${NOVA_UI}/linux/skin.cpp")
+    target_include_directories(nova-preview PRIVATE "${NOVA_UI}/linux")
+    target_link_libraries(nova-preview PRIVATE nova-layout Fcitx5::Utils PkgConfig::PANGOCAIRO yaml-cpp::yaml-cpp)
+    install(TARGETS nova-preview RUNTIME DESTINATION bin)
+endif()
+
 add_library(nova-rime STATIC sources/rime-runtime.cpp)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/upstream.json" NOVA_UPSTREAM)
 string(JSON NOVA_RELEASE GET "${NOVA_UPSTREAM}" macos tag)

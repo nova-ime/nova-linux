@@ -31,4 +31,9 @@ for skin in sorted(market.glob("studio-*-static")):
     with (tampered / "frame.png").open("ab") as image:
         image.write(b"changed")
 PY
-./panel-smoke "$FCITX_DATA_HOME"/nova/plugins/studio-*-static/*/theme.yaml
+themes=("$FCITX_DATA_HOME"/nova/plugins/studio-*-static/*/theme.yaml)
+./panel-smoke "${themes[@]}"
+for i in "${!themes[@]}"; do
+    "$root/.build/stage/bin/nova-preview" "${themes[i]}" > "$temp/preview.png"
+    cmp "panel-$((i + 1))-100.png" "$temp/preview.png"
+done

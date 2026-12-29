@@ -21,7 +21,7 @@ if [[ ! -x "$build/stage/bin/nova-deploy" || ! -s "$build/stage/lib/libnova.so" 
       ! -s "$build/nova-data/nova_lm/gpt2.gguf" || ! -x "$build/stage/bin/nova-voice" ||
       ! -x "$build/stage/bin/nova-voice-engine" || ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
-        ( ! -s "$build/stage/lib/libnova-classicui.so" || ! -s "$build/stage/classicui.conf" ) ) ]]; then
+        ( ! -s "$build/stage/lib/libnova-classicui.so" || ! -x "$build/stage/bin/nova-preview" || ! -s "$build/stage/classicui.conf" ) ) ]]; then
     printf 'Build the release payload first with scripts/build.sh %s\n' "$mode" >&2
     exit 1
 fi
@@ -59,6 +59,7 @@ if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     install -Dm755 "$build/stage/lib/private/libleveldb.so.1" "$bundle/.build/stage/lib/private/libleveldb.so.1"
 fi
 if [[ "$mode" == --nova-panel ]]; then
+    install -m755 "$build/stage/bin/nova-preview" "$bundle/.build/stage/bin/"
     install -m755 "$build/stage/lib/libnova-classicui.so" "$bundle/.build/stage/lib/"
     install -m644 "$build/stage/classicui.conf" "$bundle/.build/stage/"
     install -m644 "$root/.deps/fcitx5/LICENSES/LGPL-2.1-or-later.txt" "$bundle/licenses/fcitx5.txt"

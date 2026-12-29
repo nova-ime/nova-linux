@@ -134,7 +134,17 @@ def verify_market_install(app, market):
     require(plugin is not None and plugin.imported, f"Market install failed: {app.status.get_text()}")
     require(not [p for p in app.store.user.iterdir() if p.name.startswith(".emoji-")],
             "A market download was left behind")
-    print("Market registry, verified download and install passed.")
+    from dataclasses import replace
+    app.store.change_plugin(entry.id, False)
+    app.redraw()
+    app.update_all([replace(entry, sha256="0" * 64), entry])
+    finish_tasks(app)
+    require("更新失败" in app.status.get_text() and "已更新" in app.status.get_text(),
+            "A failed download prevented subsequent updates or was reported as a success")
+    require(not app.store.enabled(app.store.read(), plugin), "Updating turned on a disabled plugin")
+    app.store.change_plugin(entry.id, True)
+    app.redraw()
+    print("Market registry, verified download and batch updates passed.")
 
 
 def verify_local_dictionaries(app, directory):
@@ -286,14 +296,36 @@ def main():
         require(not any(e.id == "fuzzy-south" for e in app.market), "Retired plugins are still listed")
         app.browse("theme")
         require(app.market_type == "theme", "Theme category was not selected")
-        app.install_entry(next(e for e in app.market if e.id.startswith("studio-")))
+        entry = next(e for e in app.market if e.id.startswith("studio-"))
+        app.preview_entry(entry)
+        finish_tasks(app)
+        dialogs = [win for win in Gtk.Window.get_toplevels() if isinstance(win, Gtk.Dialog) and win.get_visible()]
+        require(len(dialogs) == 1 and entry.id not in app.plugins, "Preview installed a theme or failed to open")
+        dialogs[0].response(Gtk.ResponseType.CLOSE)
+        app.install_entry(entry)
         finish_tasks(app)
         app.close_market()
-        skin = next(p for p in app.plugins.values() if p.id.startswith("studio-"))
-        app.set_value("theme", "plugin:" + skin.id)
-        finish_tasks(app)
+        skin = app.plugins[entry.id]
+        app.stack.set_visible_child_name("look")
+        themes = dropdown(app, "look", "跟随系统")
+        items = themes.get_model()
+        themes.set_selected(next(i for i in range(items.get_n_items())
+                                 if items.get_string(i) == skin.manifest["name"]))
+        require(store.read()["theme"] == "custom", "Preview switched the active theme")
         require(any(isinstance(w, Gtk.Picture) for w in descendants(app.panel("look"))),
                 "The selected studio theme preview is missing")
+        apply = next(w for w in descendants(app.panel("look"))
+                     if isinstance(w, Gtk.Button) and w.get_label() == "应用主题")
+        apply.emit("clicked")
+        finish_tasks(app)
+        require(store.read()["theme"] == "plugin:" + skin.id, "Apply did not change the active theme")
+        from store import export_theme, read_theme
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / "主题副本.novaplugin"
+            export_theme(skin, dest)
+            require(read_theme(skin.path) == read_theme(dest, expected=entry),
+                    "The Studio copy lost the original assets or changed the manifest")
+        print("Theme preview, explicit apply and lossless Studio copy passed.")
         app.set_value("theme", "auto")
         finish_tasks(app)
         store.change_plugin(skin.id)

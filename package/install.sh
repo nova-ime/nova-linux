@@ -45,7 +45,7 @@ if [[ ! -f "$engine" || ! -f "$schema" || ! -x "$build/stage/bin/nova-deploy" ||
       ! -x "$build/stage/bin/nova-voice" || ! -x "$build/stage/bin/nova-voice-engine" ||
       ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
-        ( ! -f "$panel" || ! -f "$build/stage/classicui.conf" ) ) ]]; then
+        ( ! -f "$panel" || ! -f "$build/stage/classicui.conf" || ! -x "$build/stage/bin/nova-preview" ) ) ]]; then
     printf 'Build the requested version first with scripts/build.sh %s\n' "$mode" >&2
     exit 1
 fi
@@ -53,7 +53,7 @@ fi
 if [[ -f "$root/package/target" ]]; then
     modules=("$engine" "$build/stage/bin/nova-deploy" "$build/stage/bin/nova-voice-engine")
     if [[ "$mode" == --nova-panel ]]; then
-        modules+=("$panel")
+        modules+=("$panel" "$build/stage/bin/nova-preview")
     fi
     for module in "${modules[@]}"; do
         if ! dependencies=$(LD_LIBRARY_PATH="$build/stage/lib/private${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
@@ -86,7 +86,7 @@ inputs=(stage/lib/libnova.so stage/bin/nova-deploy stage/bin/nova-voice
 applications="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mime="${XDG_DATA_HOME:-$HOME/.local/share}/mime"
 if [[ "$mode" == --nova-panel ]]; then
-    inputs+=(stage/lib/libnova-classicui.so)
+    inputs+=(stage/lib/libnova-classicui.so stage/bin/nova-preview)
 fi
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     inputs+=(stage/lib/private/libleveldb.so.1)
@@ -111,6 +111,7 @@ if [[ ! -d "$release" ]]; then
     install -m 755 -- "$build/stage/bin/"{nova-deploy,nova-voice,nova-voice-engine} "$pending/bin/"
     install -m 644 -- "$build/stage/lib/private/libonnxruntime.so.1" "$pending/lib/private/"
     if [[ "$mode" == --nova-panel ]]; then
+        install -m 755 -- "$build/stage/bin/nova-preview" "$pending/bin/"
         install -m 755 -- "$panel" "$pending/lib/libnova-classicui.so"
     fi
     if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
