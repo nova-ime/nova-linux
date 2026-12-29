@@ -19,6 +19,7 @@ import tempfile
 import zipfile
 
 import novaplugin
+import scel2plugin
 
 OPTIONS = {
     "full_shape": ("全角字符", False),
@@ -31,7 +32,7 @@ FUZZY_PAIRS = ("z-zh", "c-ch", "s-sh", "an-ang", "en-eng", "in-ing",
 TYPES = {
     "shuangpin": "双拼", "table": "形码", "aux": "辅助码", "dict": "词库",
     "theme": "主题", "keymap": "键位", "phrase": "短语", "algebra": "拼写规则", "punct": "符号与标点",
-    "hook": "Lua 钩子", "model": "整句模型",
+    "hook": "Lua 钩子", "model": "整句模型", "voice": "离线语音", "font": "字体",
 }
 DEFAULT_ENABLED = {"zrm", "flypy", "mspy", "sogou", "aux-zrm", "aux-flypy", "aux-moqi"}
 THEMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色",
@@ -41,8 +42,9 @@ PROPERTIES = {"dict": "nova_dicts", "keymap": "nova_keymap_dirs",
               "phrase": "nova_phrases_dirs", "algebra": "nova_algebra_dirs",
               "punct": "nova_punct_dirs", "hook": "nova_hooks"}
 MAX_BYTES = 32 * 1024 * 1024
-# Model packages (Nova-1 Lite / Large / Ultra) are streamed to disk and memory-mapped for validation.
-MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024
+# Large payloads are streamed to disk and memory-mapped for validation.
+PACKAGE_LIMITS = {"model": 4096 * 1024**2, "voice": 1024 * 1024**2, "font": 128 * 1024**2}
+DICT_SUFFIXES = (".dict.yaml", ".scel", ".txt", ".tsv", ".yaml")
 MAX_FILES = 128
 MODEL_PROPERTIES = ("nova_lm_model", "nova_lm_tau", "nova_lm_repick_tau",
                     "nova_lm_reranker", "nova_lm_reranker_weight")
@@ -134,11 +136,59 @@ def model_role(plugin):
     return plugin.manifest.get("role") or "primary"
 
 
+def dictionary_id(stem):
+    """Match DictImporter.swift and NovaDictImport.h, including mixed Han/ASCII names."""
+    slug = re.sub(r"[^a-z0-9_-]+", "-", stem.lower()).strip("-_")
+    digest = hashlib.sha256(stem.encode()).hexdigest()[:8]
+    if not slug:
+        return "dict-" + digest
+    prefix = slug if slug.startswith("dict-") else "dict-" + slug
+    return prefix[:64] if stem.isascii() else prefix[:55].rstrip("-_") + "-" + digest
+
+
+def convert_dictionary(source, syllables):
+    if not source.is_file() or source.stat().st_size > MAX_BYTES:
+        raise ValueError("词库必须是 32 MiB 以内的普通文件。")
+    raw = source.read_bytes()
+    if source.suffix.lower() == ".scel" or raw[:8] in scel2plugin.SCEL_MAGICS:
+        meta, entries = scel2plugin.parse_scel(raw)
+    else:
+        meta, entries = scel2plugin.parse_text_dict(raw.decode("utf-8-sig"))
+    words = {}
+    for word, spelling, weight in entries:
+        if (not any(c in word for c in "\t\n\r") and
+                all(s in syllables for s in spelling.split())):
+            key = word, spelling
+            words[key] = max(words.get(key, 0), weight)
+    if not words:
+        raise ValueError("没有有效词条。文本词库每行应为词语、制表符、以空格分隔的全拼。")
+    rows = sorted(words, key=lambda key: (-words[key], key[1], key[0]))
+    data = "".join(f"{word}\t{py}\t{words[word, py]}\n" for word, py in rows).encode()
+    if len(data) > MAX_BYTES:
+        raise ValueError("转换后的词库超过 32 MiB。")
+    stem = source.name[:-10] if source.name.lower().endswith(".dict.yaml") else source.stem
+    quote = scel2plugin.yaml_quote
+    name = meta.get("name") or stem
+    desc = meta.get("description") or f"本地导入词库，共 {len(words)} 条词条"
+    manifest = (f"id: {dictionary_id(stem)}\ntype: dict\nname: {quote(name)}\n"
+                f"description: {quote(desc[:80])}\nversion: 1.0.0\nauthor: 用户导入\n"
+                f"license: Custom\nsource: {quote(source.name)}\nfiles:\n"
+                f"  words.tsv: {hashlib.sha256(data).hexdigest()}\n")
+    return {"words.tsv": data}, manifest
+
+
+def check_identity(manifest, entry):
+    if entry and any(manifest.get(k) != getattr(entry, k) for k in ("type", "id", "version")):
+        raise ValueError("插件的 ID、类型或版本与市场登记不一致。")
+
+
 def package_manifest(path):
     """Return the manifest text of a package without unpacking its payload."""
     if path.is_dir():
         manifest = path / "manifest.yaml"
-        return manifest.read_text(encoding="utf-8") if manifest.is_file() else None
+        if manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 1024**2:
+            return manifest.read_text(encoding="utf-8")
+        return None
     with zipfile.ZipFile(path) as archive:
         names = {info.filename: info for info in archive.infolist()}
         for name in ("manifest.yaml", *[n for n in names if n.count("/") == 1 and n.endswith("/manifest.yaml")]):
@@ -159,6 +209,8 @@ def unpack(path, destination, limit):
         nonlocal total
         if not novaplugin.FILE_RE.fullmatch(name) and name != "manifest.yaml":
             raise ValueError(f"{name}：文件名不合规")
+        if name == "manifest.yaml" and size > 1024**2:
+            raise ValueError("插件清单超过 1 MiB。")
         total += size
         if len(names) >= MAX_FILES or total > limit:
             raise ValueError(f"插件最多包含 {MAX_FILES} 个文件，解压后不得超过 {limit // (1024 * 1024)} MiB。")
@@ -347,7 +399,60 @@ class Store:
         if path is not None and ("\n" in str(path) or "\r" in str(path)):
             raise ValueError("主题路径不能包含换行。")
         config["theme_path"] = str(path) if path else ""
-        atomic_text(self.settings, json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n")
+        voice = next((p for p in enabled.values() if p.type == "voice"), None)
+        config["voice_dir"] = self.plugin_dir(voice) if voice else ""
+        if not voice:
+            config["voice_enabled"] = False
+        config["voice_models"] = {p.id: self.plugin_dir(p) for p in enabled.values()
+                                  if p.type == "model" and p.id in {"nova-1-large", "nova-1-ultra"}}
+        with self.sync_fonts(enabled) as generation:
+            config["font_set"] = generation
+            atomic_text(self.settings, json.dumps(config, ensure_ascii=False, sort_keys=True) + "\n")
+
+    @contextmanager
+    def sync_fonts(self, enabled):
+        """Publish one immutable set under XDG fonts, without replacing user files."""
+        files = [plugin.path / name for plugin in enabled.values() if plugin.type == "font"
+                 for name in plugin.manifest["files"] if Path(name).suffix.lower() in novaplugin.FONT_ONLY_EXTS]
+        xdg = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+        profile = hashlib.sha256(os.fsencode(self.user)).hexdigest()[:16]
+        link = xdg / "fonts" / f"nova-ime-{profile}"
+        sets = self.user / "font-sets"
+        previous = link.readlink() if link.is_symlink() else None
+        if (previous is not None and (previous.parent != sets or not re.fullmatch("[0-9a-f]{64}", previous.name))
+                or previous is None and link.exists()):
+            if files:
+                raise ValueError(f"字体路径被占用，保留原有文件：{link}")
+            yield ""
+            return
+
+        def publish(target):
+            if target is None:
+                link.unlink(missing_ok=True)
+                return
+            link.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=link.parent, prefix=".nova-") as directory:
+                pending = Path(directory) / "fonts"
+                pending.symlink_to(target, target_is_directory=True)
+                pending.replace(link)
+
+        target = None
+        if files:
+            key = hashlib.sha256(b"\0".join(os.fsencode(f) for f in files)).hexdigest()
+
+            def populate(directory):
+                for i, font in enumerate(files):
+                    (directory / f"{i}-{font.name}").symlink_to(font)
+
+            target = snapshot(sets, key, populate)
+        if previous != target:
+            publish(target)
+        try:
+            yield target.name if target else ""
+        except Exception:
+            if previous != target:
+                publish(previous)
+            raise
 
     def model_properties(self, config, enabled):
         """The primary model is the one chosen in settings; a reranker is any enabled reranker plugin."""
@@ -449,11 +554,17 @@ class Store:
             raise ValueError("插件路径不能包含换行。")
         return path + "/"
 
-    def import_plugin(self, source):
-        text = package_manifest(source)
-        if text is not None and novaplugin.parse_manifest(text)[0].get("type") == "model":
-            return self.import_model(source)
-        files, text = upgrade_aux_payload(*read_package(source))
+    def import_plugin(self, source, *, expected=None):
+        if source.is_file() and source.name.lower().endswith(DICT_SUFFIXES):
+            files, text = convert_dictionary(source, novaplugin.load_syllables(self.shared / "nova_quanpin.txt"))
+        else:
+            text = package_manifest(source)
+            if text is None:
+                raise ValueError("缺少有效的 manifest.yaml。")
+            kind = novaplugin.parse_manifest(text)[0].get("type")
+            if isinstance(kind, str) and kind in PACKAGE_LIMITS:
+                return self.import_large(source, kind, expected)
+            files, text = upgrade_aux_payload(*read_package(source))
         manifest, errors = novaplugin.parse_manifest(text)
         if errors:
             raise ValueError("\n".join(errors))
@@ -464,6 +575,7 @@ class Store:
             base=self.aux_statistics() if manifest["type"] == "aux" else None)
         if errors:
             raise ValueError("\n".join(errors))
+        check_identity(manifest, expected)
         fingerprint = hashlib.sha256(text.encode()).hexdigest()
         pid = manifest["id"]
         with self.edit() as config:
@@ -483,12 +595,12 @@ class Store:
             config.setdefault("enabled", {})[pid] = True
         return manifest["name"], warnings
 
-    def import_model(self, source):
+    def import_large(self, source, kind, expected):
         staging = self.user / "plugins"
         staging.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=staging, prefix=".import-") as work:
             payload = Path(work) / "payload"
-            text, names = unpack(source, payload, MAX_MODEL_BYTES)
+            text, names = unpack(source, payload, PACKAGE_LIMITS[kind])
             with ExitStack() as stack:
                 files = {}
                 for name in names:
@@ -501,13 +613,14 @@ class Store:
                 manifest, errors, warnings = novaplugin.check(files, text)
             if errors:
                 raise ValueError("\n".join(errors))
-            if manifest.get("type") != "model":
+            check_identity(manifest, expected)
+            if manifest.get("type") != kind:
                 raise ValueError("插件类型和清单不一致。")
             fingerprint = hashlib.sha256(text.encode()).hexdigest()
             pid = manifest["id"]
             with self.edit() as config:
                 old = self.plugins(config).get(pid)
-                if old and old.type != "model":
+                if old and old.type != kind:
                     raise ValueError("同 ID 插件的类型必须一致。")
 
                 def populate(path):

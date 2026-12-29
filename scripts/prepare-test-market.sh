@@ -28,6 +28,7 @@ if [[ $(git -C "$directory" rev-parse HEAD) != "$commit" ||
     exit 1
 fi
 version=$(sed -nE 's/^Version=([0-9.]+).*/\1/p' "$root/data/nova-addon.conf.in")
+cmp "$root/settings/scel2plugin.py" "$directory/scripts/scel2plugin.py" >&2
 cmp "$root/settings/novaplugin.py" "$directory/scripts/novaplugin.py" >&2
 grep -Fxq "NOVA_VERSION = \"$version\"" "$root/settings/novaplugin.py"
 printf '%s\n' "$directory/plugins"

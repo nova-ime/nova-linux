@@ -16,6 +16,7 @@ import urllib.parse
 import urllib.request
 
 import novaplugin
+from store import MAX_BYTES, PACKAGE_LIMITS
 
 MIRRORS = (
     "https://raw.githubusercontent.com/nova-ime/nova-plugins/main",
@@ -23,8 +24,6 @@ MIRRORS = (
     "https://fastly.jsdelivr.net/gh/nova-ime/nova-plugins@main",
 )
 MAX_REGISTRY_BYTES = 8 * 1024 * 1024
-MAX_PLUGIN_BYTES = 32 * 1024 * 1024
-MAX_MODEL_BYTES = 4 * 1024 * 1024 * 1024
 TIMEOUT = 20
 USER_AGENT = f"NovaSettings/{novaplugin.NOVA_VERSION} (Linux)"
 
@@ -45,7 +44,7 @@ class Entry:
 
     @property
     def limit(self):
-        return MAX_MODEL_BYTES if self.type == "model" else MAX_PLUGIN_BYTES
+        return PACKAGE_LIMITS.get(self.type, MAX_BYTES)
 
     @property
     def compatible(self):

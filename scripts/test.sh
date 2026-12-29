@@ -11,7 +11,10 @@ cleanup() {
 }
 trap cleanup EXIT
 export FCITX_DATA_HOME="$temp/data" FCITX_CONFIG_HOME="$temp/config" XDG_DATA_HOME="$temp/share"
-unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
+export HOME="$temp/home" XDG_CACHE_HOME="$temp/cache" XDG_CONFIG_HOME="$temp/xdg-config"
+export XDG_RUNTIME_DIR="$temp/run"
+mkdir -m 700 -p "$HOME" "$XDG_RUNTIME_DIR"
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
 "$root/scripts/install.sh" --standard-panel
 "$root/.build/engine/nova-smoke"
 timeout 30s "$root/.build/engine/nova-model-lifecycle" "$temp/data/nova-data" "$temp/reranker"

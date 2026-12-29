@@ -7,9 +7,15 @@ prefix=${1:-}
 patch="$root/nova-ui/linux/classicui.patch"
 
 settings_patch="$root/nova-ui/linux/settings.patch"
+cmake_file=src/ui/classic/CMakeLists.txt
+# The pre-skin build already has the settings patch. Upgrade only its
+# known classicui CMake fragment, keeping any local source edits intact.
+if [[ $(git -C "$src" hash-object "$cmake_file") == 96d0a7628890e1b5f1e90b3696ce3b39c7f11d32 ]]; then
+    git -C "$src" restore --source=HEAD -- "$cmake_file"
+    git -C "$src" apply --include="$cmake_file" "$patch"
+fi
 if ! git -C "$src" apply --reverse --check "$settings_patch" 2>/dev/null; then
     if ! git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then
-        cmake_file=src/ui/classic/CMakeLists.txt
         # Replace the old path patch in existing build checkouts.
         if [[ $(git -C "$src" hash-object "$cmake_file") == 75032bd74d50e44e4b3394210f511eb04b936afb ]] &&
            git -C "$src" apply --reverse --check --exclude="$cmake_file" "$patch" 2>/dev/null; then

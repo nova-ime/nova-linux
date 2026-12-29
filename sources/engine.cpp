@@ -1,3 +1,4 @@
+#include "font-support.h"
 #include "panel-interface.h"
 #include "rime-runtime.h"
 
@@ -8,6 +9,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <filesystem>
+#include <fcntl.h>
+#include <unistd.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -34,6 +37,7 @@
 #include <fcitx/instance.h>
 #include <fcitx/statusarea.h>
 #include <fcitx/surroundingtext.h>
+#include <notifications_public.h>
 #include <nova_ui_rime.h>
 #include <yaml-cpp/yaml.h>
 
@@ -425,6 +429,7 @@ private:
                     settings_.reset(config);
                 }
             }
+            fonts_.refresh(setting("font_set", ""));
             ++settingsRevision_;
         } catch (const YAML::Exception &exception) {
             FCITX_WARN() << "Nova settings: " << exception.what();
@@ -503,6 +508,7 @@ private:
                 api_.set_property(session, name, property(name).c_str());
             }
             api_.set_property(session, "nova_user_lua_dir", userData().c_str());
+            api_.set_property(session, "nova_missing_blocks", fonts_.missingBlocks().c_str());
             api_.set_property(session, "nova_lm_app", ic->program().c_str());
             api_.set_property(session, "nova_learn_off", privateApp(ic->program()) ? "1" : "");
             api_.set_property(session, "nova_plugins_gen", std::to_string(settingsRevision_).c_str());
@@ -551,6 +557,42 @@ private:
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
 
+    void notifyMissingGlyph(const RimeContext &context) {
+        if (fontNoticeDone_) {
+            return;
+        }
+        bool missing = fonts_.missing(context.commit_text_preview);
+        for (int i = 0; !missing && i < context.menu.num_candidates; ++i) {
+            missing = fonts_.missing(context.menu.candidates[i].text);
+        }
+        if (!missing) {
+            return;
+        }
+        fontNoticeDone_ = true;
+        const auto marker = userData() / ".missing-font-notified";
+        std::error_code error;
+        if (std::filesystem::exists(marker, error)) {
+            return;
+        }
+        if (auto *module = instance_->addonManager().addon("notifications", true)) {
+            const auto settings = (userData().parent_path() / "nova-tools/nova-settings").string();
+            const auto id = module->call<INotifications::sendNotification>(
+                "Nova", 0, "fcitx-nova", "Nova 星语 · 部分生僻字无法显示",
+                "可在插件市场安装遍黑体等 CJK 扩展字体。", std::vector<std::string>{"fonts", "查看字体"},
+                10000, [settings](const std::string &action) {
+                    if (action == "fonts") {
+                        startProcess({settings, "--fonts"});
+                    }
+                }, NotificationClosedCallback{});
+            if (id) {
+                const auto fd = open(marker.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+                if (fd >= 0) {
+                    close(fd);
+                }
+            }
+        }
+    }
+
     void update(InputContext *ic, RimeSessionId session) {
         auto &panel = ic->inputPanel();
         auto &current = state(ic);
@@ -559,6 +601,9 @@ private:
         RIME_STRUCT(RimeContext, context);
         if (api_.get_context(session, &context)) {
             current.content = makeContent(api_, session, context);
+            if (!sensitive(ic)) {
+                notifyMissingGlyph(context);
+            }
             if (context.composition.length && context.composition.preedit) {
                 const auto &composition = context.composition;
                 const auto raw = outputText(api_, session, composition.preedit);
@@ -634,6 +679,8 @@ private:
     Instance *instance_;
     SimpleAction settingsAction_;
     YAML::Node settings_;
+    FontSupport fonts_;
+    bool fontNoticeDone_ = false;
     std::filesystem::file_time_type settingsTime_ = std::filesystem::file_time_type::min();
     std::size_t settingsRevision_ = 1;
     RimeRuntime runtime_;

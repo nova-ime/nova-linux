@@ -2,13 +2,17 @@ diff --git a/src/ui/classic/CMakeLists.txt b/src/ui/classic/CMakeLists.txt
 index e377f43..96d0a76 100644
 --- a/src/ui/classic/CMakeLists.txt
 +++ b/src/ui/classic/CMakeLists.txt
-@@ -35,6 +35,18 @@ add_fcitx5_addon(classicui
+@@ -35,6 +35,22 @@ add_fcitx5_addon(classicui
      classicui.cpp window.cpp theme.cpp inputwindow.cpp plasmathemewatchdog.cpp colorhelper.cpp ${CLASSICUI_SRCS}
      )
  
 +if (NOVA_PORT)
 +    set(NOVA_UI "${NOVA_PORT}/nova-ui")
++    find_package(yaml-cpp REQUIRED)
++    target_link_libraries(classicui yaml-cpp::yaml-cpp)
 +    target_sources(classicui PRIVATE
++        "${NOVA_UI}/linux/skin.cpp"
++        "${NOVA_UI}/src/skin_plan.cc"
 +        "${NOVA_UI}/linux/classic-panel.cpp"
 +        "${NOVA_UI}/src/model.cc"
 +        "${NOVA_UI}/src/layout.cc"

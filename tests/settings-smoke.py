@@ -4,6 +4,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import os
+import struct
 from pathlib import Path
 import tempfile
 import zipfile
@@ -136,6 +137,90 @@ def verify_market_install(app, market):
     print("Market registry, verified download and install passed.")
 
 
+def verify_local_dictionaries(app, directory):
+    from store import dictionary_id
+    from gi.repository import Gtk
+    from scel2plugin import SCEL_MAGICS, PY_TABLE_OFFSET, WORD_TABLE_OFFSET
+
+    ids = [dictionary_id(s) for s in ("化学2026", "医学2026", "化学", "MyDict", "dict-foo", "中文-词库_2")]
+    require(ids == ["dict-2026-1389b8b7", "dict-2026-ff48b658", "dict-0316d311", "dict-mydict",
+                    "dict-foo", "dict-2-f8fc0ada"], "Dictionary IDs differ from macOS/Windows")
+    rime = directory / "化学2026.dict.yaml"
+    rime.write_text("---\nname: test\n...\n星语\txing yu\t2\n星语\txing yu\t7\n错误\txxx wu\n")
+    scel = directory / "医学2026.scel"
+    payload = bytearray(WORD_TABLE_OFFSET)
+    payload[:8] = SCEL_MAGICS[0]
+    pos = PY_TABLE_OFFSET + 4
+    for i, syllable in enumerate(("xing", "yu")):
+        encoded = syllable.encode("utf-16-le")
+        struct.pack_into("<HH", payload, pos, i, len(encoded))
+        payload[pos+4:pos+4+len(encoded)] = encoded
+        pos += 4 + len(encoded)
+    payload.extend(struct.pack("<HHHHH", 1, 4, 0, 1, 4))
+    payload.extend("星语".encode("utf-16-le") + struct.pack("<HH", 2, 7))
+    scel.write_bytes(payload)
+    app.import_files([rime, scel, rime])
+    finish_tasks(app)
+    store = app.store
+    plugins = store.plugins(store.read())
+    for pid in ids[:2]:
+        require((plugins[pid].path / "words.tsv").read_text() == "星语\txing yu\t7\n",
+                f"Invalid rows or duplicates after importing {pid}")
+    controls = [w for w in descendants(app.panel("plugins")) if isinstance(w, Gtk.CheckButton)
+                and w.get_label() == "优先出词"]
+    require(len(controls) >= 2, "Missing dictionary boost switches")
+    controls[0].set_active(True)
+    finish_tasks(app)
+    require(any(store.plugin_settings(plugins[pid])["boost"] == "true" for pid in ids[:2]),
+            "Dictionary boost was not saved")
+    for pid in ids[:2]:
+        store.change_plugin(pid)
+    app.redraw()
+    print("SCEL, Rime, collision-safe dictionary IDs, deduplication and boost passed.")
+
+
+def verify_font_activation(store, directory):
+    package = directory / "test-font.novaplugin"
+    font = b"OTTO" + bytes(24)
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("manifest.yaml", "id: test-font\ntype: font\nname: Test\nversion: 1.0.0\n"
+                         "author: Nova\nlicense: Custom\nfiles:\n"
+                         f"  sample.otf: {hashlib.sha256(font).hexdigest()}\n")
+        archive.writestr("sample.otf", font)
+    fonts = Path(os.environ["XDG_DATA_HOME"]) / "fonts"
+    fonts.mkdir(exist_ok=True, parents=True)
+    existing = fonts / "sample.otf"
+    existing.write_bytes(b"unrelated")
+    store.import_plugin(package)
+    link, = fonts.glob("nova-ime-*")
+    require(link.is_symlink() and (link / "0-sample.otf").read_bytes() == font, "Font was not linked")
+    store.change_plugin("test-font", False)
+    require(not link.is_symlink() and not store.read()["font_set"], "Font link survived disabling")
+    store.change_plugin("test-font", True)
+    store.change_plugin("test-font")
+    require(existing.read_bytes() == b"unrelated" and not link.is_symlink(), "Font cleanup touched user files")
+    print("Font activation, disable, removal and unrelated user files passed.")
+
+
+def verify_migration(app, market):
+    store = app.store
+    store.import_plugin(market / "fuzzy-south")
+    with store.edit() as config:
+        config.pop("migrated_fuzzy", None)
+    store.upgrade()
+    config = store.read()
+    require(config["properties"]["nova_fuzzy"].split(",") ==
+            ["z-zh", "c-ch", "s-sh", "an-ang", "en-eng", "in-ing", "ian-iang", "uan-uang"],
+            "Fuzzy settings were not migrated")
+    require(not config["properties"]["nova_algebra_dirs"], "Fuzzy rules still applied twice")
+    with store.edit() as config:
+        config["fuzzy"]["z-zh"] = False
+    store.upgrade()
+    require(not store.read()["fuzzy"]["z-zh"], "An upgrade overwrote the user's fuzzy settings")
+    store.change_plugin("fuzzy-south")
+    print("One-time migration of legacy fuzzy plugin settings passed.")
+
+
 def main():
     data = Path(os.environ["FCITX_DATA_HOME"])
     installed = load_settings(data / "nova-tools")
@@ -198,6 +283,24 @@ def main():
     if market := os.environ.get("NOVA_TEST_MARKET"):
         verify_market_settings(app, Path(market))
         verify_market_install(app, Path(market))
+        require(not any(e.id == "fuzzy-south" for e in app.market), "Retired plugins are still listed")
+        app.browse("theme")
+        require(app.market_type == "theme", "Theme category was not selected")
+        app.install_entry(next(e for e in app.market if e.id.startswith("studio-")))
+        finish_tasks(app)
+        app.close_market()
+        skin = next(p for p in app.plugins.values() if p.id.startswith("studio-"))
+        app.set_value("theme", "plugin:" + skin.id)
+        finish_tasks(app)
+        require(any(isinstance(w, Gtk.Picture) for w in descendants(app.panel("look"))),
+                "The selected studio theme preview is missing")
+        app.set_value("theme", "auto")
+        finish_tasks(app)
+        store.change_plugin(skin.id)
+        verify_migration(app, Path(market))
+    with tempfile.TemporaryDirectory() as directory:
+        verify_local_dictionaries(app, Path(directory))
+        verify_font_activation(store, Path(directory))
     app.window.destroy()
     print("Settings window, data plugin import, activation, disable and removal passed.")
 

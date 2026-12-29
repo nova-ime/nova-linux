@@ -139,6 +139,7 @@ put "$root/data/nova-zrm.conf" "$data_dir/inputmethod/nova-zrm.conf" 644
 tools="$data_dir/nova-tools"
 mkdir -p "$tools" "$applications" "$mime/packages"
 put "$root/settings/store.py" "$tools/store.py" 644
+put "$root/settings/scel2plugin.py" "$tools/scel2plugin.py" 644
 put "$root/settings/novaplugin.py" "$tools/novaplugin.py" 644
 put "$root/settings/market.py" "$tools/market.py" 644
 put "$root/settings/nova-settings" "$tools/nova-settings" 755

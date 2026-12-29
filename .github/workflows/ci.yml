@@ -51,7 +51,7 @@ jobs:
         if: matrix.target == 'arch'
         run: |
           pacman -Syu --noconfirm --needed base-devel cmake git curl unzip python \
-            dbus python-dbus python-gobject gtk4 xorg-server-xvfb xorg-xauth fcitx5 fcitx5-rime boost leveldb marisa opencc yaml-cpp \
+            dbus python-dbus python-gobject gtk4 xorg-server-xvfb xorg-xauth fcitx5 fcitx5-rime fontconfig boost leveldb marisa opencc yaml-cpp \
             extra-cmake-modules wayland wayland-protocols \
             cairo pango gdk-pixbuf2 librsvg glib2 yoga nlohmann-json \
             libxcb xcb-imdkit xcb-util xcb-util-wm xcb-util-keysyms \
@@ -66,6 +66,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             build-essential ca-certificates cmake curl dbus git pkg-config unzip \
             fcitx5 fcitx5-rime rime-data-luna-pinyin libfcitx5config-dev libfcitx5core-dev \
+            fcitx5-modules-dev libfontconfig-dev \
             libboost-dev libboost-regex-dev libleveldb-dev libmarisa-dev libopencc-dev libyaml-cpp-dev \
             python3 python3-dbus python3-gi gir1.2-gtk-4.0 xvfb xauth xkb-data
 
@@ -105,6 +106,10 @@ jobs:
           market=$(scripts/prepare-test-market.sh)
           NOVA_TEST_SETTINGS=1 NOVA_TEST_MARKET="$market" scripts/test.sh
           python3 -B tests/ibus-smoke.py --with-rime --market-dir "$market"
+
+      - name: Render marketplace skins and verify hit targets
+        if: matrix.target == 'arch'
+        run: scripts/test-panel.sh
 
       - name: Verify install and upgrade
         run: scripts/test-install.sh "$BUILD_MODE"

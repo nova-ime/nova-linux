@@ -7,6 +7,7 @@
 #include <cairo.h>
 #include <pango/pango-layout.h>
 #include <nova_ui.h>
+#include "skin.h"
 
 namespace nova {
 
@@ -34,6 +35,8 @@ private:
     std::string customPath_;
     std::filesystem::file_time_type customTime_{};
     Layout layout_{nullptr, nova_ui_layout_free};
+    std::unique_ptr<Skin> skin_;
+    NovaSkinInsets padding_{};
     bool dark_ = true;
     const NovaUIHit *hovered_ = nullptr;
 };

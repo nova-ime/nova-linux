@@ -5,21 +5,25 @@ import sys
 try:
     import gi
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gio, GLib, Gtk
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk
 except (ImportError, ValueError) as error:
     sys.exit(f"Nova settings needs GTK 4 and Python GObject: {error}")
 
 from pathlib import Path
 import re
+import shutil
+import subprocess
 from threading import Thread
 
 import market
 from novaplugin import compare_versions, parse_finite_num
-from store import (FUZZY_PAIRS, LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store,
+from store import (DICT_SUFFIXES, FUZZY_PAIRS, LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store,
                    model_role, setting_choices, setting_specs)
 
 APP_ID = "org.novaime.Settings"
 SITE = "https://github.com/nova-ime/nova-linux"
+STUDIO_SITE = "https://github.com/Violet-Ever86/Nova-skin-studio/releases"
 
 
 def box(vertical=False, spacing=8):
@@ -47,11 +51,28 @@ class Settings(Gtk.Application):
         self.window = None
         self.busy = False
         self.market = None
+        self.market_type = ""
+        self.add_main_option("fonts", 0, GLib.OptionFlags.NONE, GLib.OptionArg.NONE,
+                             "打开插件市场的字体分类", None)
+        fonts = Gio.SimpleAction.new("fonts", None)
+        fonts.connect("activate", lambda *_: self.browse("font"))
+        self.add_action(fonts)
+
+    def do_handle_local_options(self, options):
+        if options.contains("fonts"):
+            self.register(None)
+            self.activate_action("fonts", None)
+            return 0
+        return -1
 
     def do_activate(self):
         if self.window is None:
             self.window = Gtk.ApplicationWindow(application=self, title="Nova 星语设置")
             self.window.set_default_size(840, 620)
+            if hasattr(Gdk, "FileList"):
+                drop = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+                drop.connect("drop", self.drop_files)
+                self.window.add_controller(drop)
             self.window.set_titlebar(Gtk.HeaderBar())
             self.stack = Gtk.Stack(hexpand=True, vexpand=True)
             sidebar = Gtk.StackSidebar(stack=self.stack)
@@ -78,8 +99,15 @@ class Settings(Gtk.Application):
             self.redraw()
         self.window.present()
 
+    def drop_files(self, target, value, x, y):
+        if self.busy:
+            return False
+        self.do_open(value.get_files())
+        return True
+
     def do_open(self, files, *_):
         self.activate()
+        self.market = None
         self.stack.set_visible_child_name("plugins")
         paths = [Path(f.get_path()) for f in files if f.get_path() is not None]
         if paths:
@@ -226,6 +254,19 @@ class Settings(Gtk.Application):
                 config.setdefault("fuzzy", {})[pair] = enabled
         self.task(save)
 
+    def studio_control(self):
+        studio = shutil.which("nova-skin-studio")
+        if not studio:
+            return Gtk.LinkButton.new_with_label(STUDIO_SITE, "皮肤工坊上游（Windows x64）")
+
+        def launch():
+            try:
+                subprocess.Popen([studio], start_new_session=True)
+            except OSError as error:
+                self.report(str(error))
+
+        return button("打开星语皮肤工坊", launch)
+
     def look_page(self, panel):
         panel.append(label("候选窗外观", "title-2"))
         choices = dict(THEMES)
@@ -234,9 +275,23 @@ class Settings(Gtk.Application):
             choices["custom"] = "自定义"
         self.choose(panel, "主题", choices, self.config.get("theme", "auto"),
                     lambda pid: self.set_value("theme", pid))
+        theme = self.plugins.get(self.config.get("theme", "").removeprefix("plugin:"))
+        if theme and theme.type == "theme" and "preview.png" in theme.manifest["files"]:
+            image = Gtk.Picture.new_for_filename(str(theme.path / "preview.png"))
+            image.set_can_shrink(True)
+            image.set_size_request(-1, 100)
+            panel.append(image)
         edit = button("编辑主题副本…", self.theme_editor)
         edit.set_halign(Gtk.Align.START)
-        panel.append(edit)
+        links = box()
+        links.append(edit)
+        links.append(button("更多主题…", lambda: self.browse("theme")))
+        links.append(button("扩展字库…", lambda: self.browse("font")))
+        panel.append(links)
+        studio = self.studio_control()
+        studio.set_halign(Gtk.Align.START)
+        panel.append(studio)
+        panel.append(label("工坊导出的 .novaplugin 可直接拖入设置窗口。编辑主题副本只复制主题参数，不复制图片图层。", "dim-label"))
         panel.append(label("主题应用于 Nova 彩色候选窗。Fcitx 5 普通候选窗的主题由桌面或 Fcitx 管理。",
                            "dim-label"))
 
@@ -276,14 +331,16 @@ class Settings(Gtk.Application):
         dialog.present()
 
     def plugin_page(self, panel):
-        panel.append(label("插件", "title-2"))
-        actions = box()
-        actions.append(button("导入插件文件…", lambda: self.choose_import(False)))
-        actions.append(button("导入文件夹…", lambda: self.choose_import(True)))
-        actions.append(button("刷新插件市场" if self.market is not None else "打开插件市场", self.open_market))
-        panel.append(actions)
         if self.market is not None:
             self.market_section(panel)
+            return
+        panel.append(label("已安装插件", "title-2"))
+        actions = box()
+        actions.append(button("导入插件或词库…", lambda: self.choose_import(False)))
+        actions.append(button("导入文件夹…", lambda: self.choose_import(True)))
+        actions.append(button("打开插件市场", self.open_market))
+        panel.append(actions)
+        panel.append(label("也可以把插件包、搜狗细胞词库、Rime 词库或制表符分隔的文本拖到窗口中。", "dim-label"))
         active = {self.config.get("layout"), self.config.get("aux"), self.config.get("model"),
                   self.config.get("theme", "").removeprefix("plugin:")}
         for plugin in sorted(self.plugins.values(), key=lambda p: (p.type, p.manifest["name"])):
@@ -291,12 +348,12 @@ class Settings(Gtk.Application):
             description = box(True, 4)
             description.set_hexpand(True)
             description.append(label(plugin.manifest["name"], "heading"))
-            metadata = [TYPES[plugin.type], "已导入" if plugin.imported else "内置",
+            metadata = [TYPES[plugin.type], "v" + plugin.manifest["version"], "已导入" if plugin.imported else "内置",
                         plugin.manifest.get("author"), plugin.manifest.get("license")]
             description.append(label(" · ".join(item for item in metadata if item), "dim-label"))
             if plugin.manifest.get("description"):
                 description.append(label(plugin.manifest["description"]))
-            if plugin.type in {"hook", "punct"}:
+            if plugin.type in {"hook", "punct", "dict"}:
                 self.plugin_controls(description, plugin)
             row.append(description)
             switch = Gtk.Switch(active=self.store.enabled(self.config, plugin), valign=Gtk.Align.CENTER)
@@ -308,6 +365,10 @@ class Settings(Gtk.Application):
                            lambda widget, _, pid=plugin.id: self.task(
                                lambda: self.store.change_plugin(pid, widget.get_active())))
             row.append(switch)
+            if plugin.type == "theme" and switch.get_active() and plugin.id not in active:
+                use = button("应用", lambda p=plugin: self.set_value("theme", "plugin:" + p.id))
+                use.set_valign(Gtk.Align.CENTER)
+                row.append(use)
             if plugin.imported:
                 remove = button("移除", lambda p=plugin: self.confirm_remove(p))
                 remove.set_valign(Gtk.Align.CENTER)
@@ -316,6 +377,24 @@ class Settings(Gtk.Application):
             panel.append(row)
             panel.append(Gtk.Separator())
 
+    def browse(self, kind):
+        self.activate()
+        self.stack.set_visible_child_name("plugins")
+        self.market_type = kind
+        if self.market is None:
+            self.open_market()
+        else:
+            self.show_category(kind)
+
+    def show_category(self, kind):
+        self.market_type = kind
+        self.redraw()
+        self.pages["plugins"].get_vadjustment().set_value(0)
+
+    def close_market(self):
+        self.market = None
+        self.show_category("")
+
     def open_market(self):
         def load():
             self.market = market.fetch()
@@ -323,10 +402,22 @@ class Settings(Gtk.Application):
         self.task(load, background=True)
 
     def market_section(self, panel):
-        panel.append(label("插件市场", "heading"))
+        actions = box()
+        actions.append(button("返回已安装", self.close_market))
+        actions.append(label("插件市场", "title-2"))
+        actions.append(button("刷新", self.open_market))
+        actions.append(self.studio_control())
+        panel.append(actions)
+        categories = {"": "全部类型"}
+        categories.update({k: v for k, v in TYPES.items() if any(e.type == k for e in self.market)})
+        if self.market_type not in categories:
+            self.market_type = ""
+        self.choose(panel, "分类", categories, self.market_type, self.show_category)
         panel.append(label("只有打开或刷新插件市场、安装插件时才联网；输入法本身不联网。"
                            "每个插件都要先通过整包 SHA-256 校验和格式检查才会安装。", "dim-label"))
         for entry in self.market:
+            if self.market_type and self.market_type != entry.type:
+                continue
             row = box()
             description = box(True, 4)
             description.set_hexpand(True)
@@ -358,7 +449,7 @@ class Settings(Gtk.Application):
             self.store.user.mkdir(parents=True, exist_ok=True)
             path = market.download(entry, self.store.user, progress)
             try:
-                name, warnings = self.store.import_plugin(path)
+                name, warnings = self.store.import_plugin(path, expected=entry)
             finally:
                 path.unlink(missing_ok=True)
             message = f"已安装 {name}。"
@@ -366,6 +457,10 @@ class Settings(Gtk.Application):
             if plugin and plugin.type == "model" and model_role(plugin) == "primary":
                 self.store.select_model(entry.id)
                 message += "已切换到这个整句模型。"
+            if plugin and plugin.type == "voice":
+                message += "请在「语音」页启用听写。"
+            if plugin and plugin.type == "font":
+                message += "已加入用户字体目录，部分应用需要重新打开。"
             return message + (" " + " ".join(warnings) if warnings else "")
         self.task(install, background=True)
 
@@ -400,17 +495,18 @@ class Settings(Gtk.Application):
 
     def choose_import(self, folder):
         action = Gtk.FileChooserAction.SELECT_FOLDER if folder else Gtk.FileChooserAction.OPEN
-        chooser = Gtk.FileChooserNative.new("导入 Nova 插件", self.window, action, "导入", "取消")
+        chooser = Gtk.FileChooserNative.new("导入 Nova 插件或词库", self.window, action, "导入", "取消")
         if not folder:
             filter_ = Gtk.FileFilter()
-            filter_.set_name("Nova 插件")
-            filter_.add_pattern("*.novaplugin")
-            filter_.add_pattern("*.zip")
+            filter_.set_name("Nova 插件和词库")
+            for suffix in (".novaplugin", ".zip", *DICT_SUFFIXES):
+                filter_.add_suffix(suffix.lstrip("."))
+            chooser.set_select_multiple(True)
             chooser.add_filter(filter_)
 
         def response(dialog, result):
-            if result == Gtk.ResponseType.ACCEPT and dialog.get_file().get_path():
-                self.import_files([Path(dialog.get_file().get_path())])
+            if result == Gtk.ResponseType.ACCEPT:
+                self.do_open(dialog.get_files())
             dialog.destroy()
 
         chooser.connect("response", response)

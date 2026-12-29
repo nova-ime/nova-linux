@@ -10,30 +10,35 @@ namespace nova {
 namespace {
 
 struct TextLayout {
-    explicit TextLayout(PangoContext *context, NovaUITheme *selectedTheme,
-                        double size)
+    TextLayout(PangoContext *context, NovaUITheme *selectedTheme)
         : layout(pango_layout_new(context), [](PangoLayout *p) { g_object_unref(p); }),
           font(pango_font_description_new(), pango_font_description_free),
-          theme(selectedTheme), bodySize(size) {
+          theme(selectedTheme) {
         pango_layout_set_single_paragraph_mode(layout.get(), true);
     }
 
     void setText(const char *text, NovaUIFont role, double size) {
         const bool body = role == NOVA_FONT_BODY;
-        const char *family = nova_ui_theme_get(theme, body ? "font/face" : "font/mono");
-        if (!family || !*family) {
+        std::string family = nova_ui_theme_get(theme, body ? "font/face" : "font/mono");
+        if (family.empty()) {
             family = body ? "Sans" : "Monospace";
         }
-        pango_font_description_set_family(font.get(), family);
+        if (body) {
+            const std::string latin = nova_ui_theme_get(theme, "font/latin");
+            if (!latin.empty()) {
+                family = latin + "," + family;
+            }
+        }
+        pango_font_description_set_family(font.get(), family.c_str());
         pango_font_description_set_absolute_size(font.get(), size * PANGO_SCALE);
         pango_layout_set_font_description(layout.get(), font.get());
         pango_layout_set_attributes(layout.get(), nullptr);
         pango_layout_set_text(layout.get(), text, -1);
     }
 
-    static double measure(const char *text, NovaUIFont role, void *context) {
+    static double measure(const char *text, NovaUIFont role, double size, void *context) {
         auto &self = *static_cast<TextLayout *>(context);
-        self.setText(text, role, nova_ui_font_size(role, self.bodySize));
+        self.setText(text, role, size);
         int width = 0;
         pango_layout_get_size(self.layout.get(), &width, nullptr);
         return pango_units_to_double(width);
@@ -42,7 +47,6 @@ struct TextLayout {
     std::unique_ptr<PangoLayout, void (*)(PangoLayout *)> layout;
     std::unique_ptr<PangoFontDescription, decltype(&pango_font_description_free)> font;
     NovaUITheme *theme;
-    double bodySize;
 };
 
 void fill(cairo_t *canvas, NovaUIRect rect, double radius) {
@@ -111,21 +115,27 @@ std::pair<int, int> ClassicPanel::update(const NovaUIContent &content,
     if (themePath != customPath_ || time != customTime_) {
         customPath_ = themePath;
         customTime_ = time;
+        skin_ = error || themePath.empty() ? nullptr : Skin::load(themePath);
         customTheme_.reset(themePath.empty() || error ? nullptr : nova_ui_theme_load(themePath.c_str()));
     }
     reset();
     dark_ = dark;
     NovaUIStyle style{};
     nova_ui_theme_style(activeTheme(), &style);
-    TextLayout text(context, activeTheme(), style.font_size);
-    layout_.reset(nova_ui_layout_create(&content, &style, TextLayout::measure, &text, 620, false));
+    TextLayout text(context, activeTheme());
+    const NovaUILayoutOptions options{style.linear, style.show_share, 620, false, 1.0};
+    layout_.reset(nova_ui_layout_create_v2(&content, activeTheme(), &options, TextLayout::measure, &text));
+    if (!layout_) {
+        return {0, 0};
+    }
     const auto &view = *nova_ui_layout_view(layout_.get());
     if (view.width == 0 || view.height == 0) {
         reset();
         return {0, 0};
     }
-    return {static_cast<int>(std::ceil(view.width)),
-            static_cast<int>(std::ceil(view.height))};
+    padding_ = skin_ ? skin_->arrange(*nova_ui_layout_regions(layout_.get())) : NovaSkinInsets{};
+    return {static_cast<int>(std::ceil(view.width + padding_.left + padding_.right)),
+            static_cast<int>(std::ceil(view.height + padding_.top + padding_.bottom))};
 }
 
 void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
@@ -137,9 +147,11 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
     cairo_set_operator(canvas, CAIRO_OPERATOR_CLEAR);
     cairo_paint(canvas);
     cairo_set_operator(canvas, CAIRO_OPERATOR_OVER);
-    if (view.card) {
+    cairo_translate(canvas, padding_.left, padding_.top);
+    const auto &regions = *nova_ui_layout_regions(layout_.get());
+    if ((!skin_ || !skin_->paint(canvas)) && regions.has_backdrop) {
         setColor(canvas, theme, NOVA_COLOR_CARD);
-        fill(canvas, {0, 0, view.width, view.height}, nova_ui_style_corner_radius(&style));
+        fill(canvas, regions.backdrop_rect, nova_ui_style_corner_radius(&style));
     }
     for (int i = 0; i < view.link_count; ++i) {
         const auto &box = view.links[i];
@@ -173,7 +185,7 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
         fill(canvas, box.rect, box.radius);
     }
 
-    TextLayout text(context, activeTheme(), style.font_size);
+    TextLayout text(context, activeTheme());
     for (int i = 0; i < view.run_count; ++i) {
         const auto &run = view.runs[i];
         text.setText(run.text, run.font, run.font_size);
@@ -203,7 +215,7 @@ const NovaUIHit *ClassicPanel::hit(int x, int y) const {
     }
     const auto &view = *nova_ui_layout_view(layout_.get());
     for (int i = view.hit_count; i > 0; --i) {
-        if (contains(view.hits[i - 1].rect, x, y)) {
+        if (contains(view.hits[i - 1].rect, x - padding_.left, y - padding_.top)) {
             return &view.hits[i - 1];
         }
     }
