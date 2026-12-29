@@ -340,6 +340,42 @@ void run(Instance &instance) {
         std::cout << "Market Wubi, date, slash-prefixed symbol and pending punctuation checks passed.\n";
     }
 
+    const Key phraseKey(FcitxKey_P, KeyStates{KeyState::Ctrl, KeyState::Shift});
+    const auto phrases = data / "nova/nova_phrases.txt";
+    const auto before = second.commits.size();
+    require(!second.press(phraseKey), "Phrase shortcut intercepted a client shortcut without a preedit");
+    second.type("nihao");
+    require(second.press(phraseKey), "Phrase shortcut did not capture the top candidate");
+    second.type("test");
+    second.press(Key(FcitxKey_Escape));
+    require(!std::filesystem::exists(phrases) && second.commits.size() == before &&
+                second.inputPanel().clientPreedit().toString() == "你好",
+            "Cancelling a phrase changed the input or created data");
+    second.press(phraseKey);
+    second.type("zzqx");
+    second.press(Key(FcitxKey_BackSpace));
+    second.press(Key(FcitxKey_Return));
+    require(second.commits.size() == before + 1 && second.commits.back() == "你好",
+            "Saving a phrase did not commit the original candidate exactly once");
+    std::string saved;
+    std::ifstream file(phrases);
+    require(std::getline(file, saved) && saved == "你好\tzzq", "Wrong phrase or code on disk");
+    second.type("zzq");
+    require(second.inputPanel().clientPreedit().toString() == "你好", "New phrase was not reloaded immediately");
+    second.press(phraseKey);
+    second.type("zzq");
+    second.press(Key(FcitxKey_Return));
+    std::ifstream reread(phrases);
+    require(std::getline(reread, saved) && !std::getline(reread, saved), "Duplicate phrase was appended");
+    second.type("nihao");
+    second.press(phraseKey);
+    second.type("private");
+    second.focusOut();
+    second.focusIn();
+    require(second.inputPanel().auxUp().empty() && second.inputPanel().clientPreedit().empty(),
+            "Focus change did not cancel quick phrase mode");
+    std::cout << "Quick phrase capture, cancellation, deduplication and immediate reload passed.\n";
+
     second.setCapabilityFlags(CapabilityFlag::Password);
     require(!second.press(Key(FcitxKey_a)), "Password input was sent to Nova");
 

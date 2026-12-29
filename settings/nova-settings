@@ -18,6 +18,7 @@ import subprocess
 from threading import Thread
 
 import market
+import phrases as phrase_store
 from novaplugin import compare_versions, parse_finite_num
 from store import (DICT_SUFFIXES, FUZZY_PAIRS, LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store,
                    export_theme, model_role, read_theme, setting_choices, setting_specs)
@@ -770,14 +771,119 @@ class Settings(Gtk.Application):
                                   active=self.config.get("phrases_as_alts", False))
         phrases.connect("toggled", lambda w: self.set_value("phrases_as_alts", w.get_active()))
         panel.append(phrases)
-        panel.append(label("nova_phrases.txt 第三列可用 top 置顶或 alt 设为备选。"
-                           "Shift+Delete 或 Ctrl+K 屏蔽的插件词条保存在 nova_dict_blocked.txt。", "dim-label"))
+        shortcuts = {"ctrl_shift_p": "Ctrl+Shift+P", "ctrl_alt_p": "Ctrl+Alt+P", "off": "禁用"}
+        self.choose(panel, "添加首选短语", shortcuts, self.config.get("phrase_hotkey", "ctrl_shift_p"),
+                    lambda key: self.set_value("phrase_hotkey", key))
+        panel.append(label("有候选词时按快捷键，输入小写编码，按回车保存并上屏，Esc 取消。"
+                           "Fcitx 默认用 Ctrl+Alt+P 切换内嵌预编辑，改用该组合前需先在 Fcitx 里解除冲突。", "dim-label"))
+        edit = box()
+        edit.append(button("自定义短语…", self.personal_editor))
+        edit.append(button("导入短语文件…", lambda: self.personal_editor(import_file=True)))
+        edit.append(button("恢复屏蔽词…", lambda: self.personal_editor(blocked=True)))
+        panel.append(edit)
         panel.append(label(str(self.store.user), "dim-label"))
         actions = box()
         actions.append(button("打开数据目录", self.open_data))
         actions.append(button("重新读取设置", lambda: self.task(self.reload,
                                                                 "已重新读取设置。")))
         panel.append(actions)
+
+    def personal_editor(self, blocked=False, import_file=False):
+        path = self.store.user / ("nova_dict_blocked.txt" if blocked else "nova_phrases.txt")
+        try:
+            original = phrase_store.read_current(path)
+        except (OSError, ValueError) as error:
+            self.report(str(error))
+            return
+        dialog = Gtk.Dialog(transient_for=self.window, modal=True, title="恢复屏蔽词" if blocked else "自定义短语")
+        dialog.set_default_size(660, 460)
+        dialog.add_button("取消", Gtk.ResponseType.CANCEL)
+        dialog.add_button("保存", Gtk.ResponseType.ACCEPT)
+        body = dialog.get_content_area()
+        body.set_spacing(10)
+        body.append(label("删除要恢复的词条所在行，再点击保存。这里仅列出通过 Shift+Delete 或 Ctrl+K 屏蔽的插件词条。"
+                          if blocked else "每行填写「文字 Tab 小写编码」。第三列可填 top 置顶或 alt 设为备选。"
+                          "导入支持 UTF-8、UTF-16 和 GB18030。"))
+        editor = Gtk.TextView(monospace=True, left_margin=10, right_margin=10)
+        buffer = editor.get_buffer()
+        buffer.set_text(original)
+        status = label("", "dim-label")
+
+        def content():
+            return buffer.get_text(*buffer.get_bounds(), False)
+
+        def merge(text):
+            try:
+                result, note = phrase_store.merge(content(), text)
+                buffer.set_text(result)
+                status.set_text(note)
+                return True
+            except ValueError as error:
+                status.set_text(str(error))
+                return False
+
+        def choose():
+            chooser = Gtk.FileChooserNative.new("导入短语文件", dialog, Gtk.FileChooserAction.OPEN, "导入", "取消")
+
+            def selected(widget, response):
+                if response == Gtk.ResponseType.ACCEPT:
+                    source = widget.get_file().get_path()
+                    if source:
+                        try:
+                            merge(phrase_store.read_source(source))
+                        except (OSError, ValueError) as error:
+                            status.set_text(str(error))
+                    else:
+                        status.set_text("请选择本地文件。")
+                widget.destroy()
+
+            chooser.connect("response", selected)
+            chooser.show()
+
+        if not blocked:
+            row = box()
+            code = Gtk.Entry(placeholder_text="编码", width_chars=10)
+            text = Gtk.Entry(placeholder_text="短语内容", hexpand=True)
+
+            def add():
+                key = code.get_text().strip().lower()
+                value = text.get_text().strip()
+                if (not phrase_store.CODE.fullmatch(key) or not value or value.startswith("#") or
+                        any(c in value for c in "\r\n\t")):
+                    status.set_text("请填写字母编码和单行短语。")
+                elif merge(f"{value}\t{key}"):
+                    text.set_text("")
+                    code.set_text("")
+                    code.grab_focus()
+
+            row.append(code)
+            row.append(text)
+            row.append(button("添加", add))
+            row.append(button("导入文件…", choose))
+            body.append(row)
+        scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scroll.set_child(editor)
+        body.append(scroll)
+        body.append(status)
+
+        def response(widget, result):
+            if result == Gtk.ResponseType.ACCEPT:
+                if not blocked and (code.get_text() or text.get_text()):
+                    add()
+                    if code.get_text() or text.get_text():
+                        return
+                try:
+                    phrase_store.save(path, original, content())
+                except (OSError, ValueError) as error:
+                    status.set_text(str(error))
+                    return
+                self.report("已保存，继续输入时自动生效。")
+            widget.destroy()
+
+        dialog.connect("response", response)
+        dialog.present()
+        if import_file:
+            choose()
 
     def open_data(self):
         self.store.user.mkdir(parents=True, exist_ok=True)

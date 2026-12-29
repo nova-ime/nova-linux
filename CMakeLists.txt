@@ -74,7 +74,7 @@ target_compile_definitions(nova-rime PRIVATE NOVA_VERSION="${NOVA_RELEASE}")
 target_link_libraries(nova-rime PRIVATE rime-static)
 target_include_directories(nova-rime PUBLIC sources "${NOVA_DEPS}/librime/src")
 
-add_library(nova MODULE sources/engine.cpp sources/font-support.cpp sources/voice.cpp "${NOVA_UI}/src/rime_glue.cc")
+add_library(nova MODULE sources/engine.cpp sources/font-support.cpp sources/phrases.cpp sources/voice.cpp "${NOVA_UI}/src/rime_glue.cc")
 target_link_libraries(nova PRIVATE Fcitx5::Core Fcitx5::Config nova-rime nova-layout
     Fcitx5::Module::Notifications Fontconfig::Fontconfig yaml-cpp::yaml-cpp)
 target_link_options(nova PRIVATE "LINKER:--exclude-libs,ALL" "LINKER:-z,defs" "LINKER:-z,nodelete")

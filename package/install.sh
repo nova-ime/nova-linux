@@ -153,6 +153,7 @@ put "$root/settings/store.py" "$tools/store.py" 644
 put "$root/settings/scel2plugin.py" "$tools/scel2plugin.py" 644
 put "$root/settings/novaplugin.py" "$tools/novaplugin.py" 644
 put "$root/settings/market.py" "$tools/market.py" 644
+put "$root/settings/phrases.py" "$tools/phrases.py" 644
 put "$root/settings/nova-settings" "$tools/nova-settings" 755
 for tool in nova-deploy nova-voice nova-voice-engine; do
     ln -sfn -- "$release/bin/$tool" "$runtime/.$tool-link"

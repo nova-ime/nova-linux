@@ -54,7 +54,7 @@ install -m755 "$build/stage/bin/"{nova-deploy,nova-voice,nova-voice-engine} "$bu
 install -Dm644 "$build/stage/lib/private/libonnxruntime.so.1" "$bundle/.build/stage/lib/private/libonnxruntime.so.1"
 cp -R -- "$build/stage/licenses/onnxruntime" "$bundle/licenses/"
 install -m755 "$root/settings/nova-settings" "$bundle/settings/"
-install -m644 "$root/settings/"{store.py,novaplugin.py,market.py,scel2plugin.py} "$bundle/settings/"
+install -m644 "$root/settings/"{store.py,novaplugin.py,market.py,phrases.py,scel2plugin.py} "$bundle/settings/"
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     install -Dm755 "$build/stage/lib/private/libleveldb.so.1" "$bundle/.build/stage/lib/private/libleveldb.so.1"
 fi

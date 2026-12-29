@@ -1,5 +1,6 @@
 #include "font-support.h"
 #include "panel-interface.h"
+#include "phrases.h"
 #include "rime-runtime.h"
 #include "voice.h"
 
@@ -115,6 +116,7 @@ public:
     RimeSessionId session = 0;
     std::size_t settingsRevision = 0;
     std::string layout;
+    PhraseDraft phrase;
     std::shared_ptr<const NovaUIContent> content;
     std::unique_ptr<EventSourceTime> idleTimer;
 
@@ -265,7 +267,7 @@ public:
                                               EventWatcherPhase::Default, [this](Event &event) {
             auto *ic = static_cast<InputContextEvent &>(event).inputContext();
             if (sensitive(ic)) {
-                voice_.cancel(ic);
+                clear(ic);
             }
         });
         focusOut_ = instance_->watchEvent(EventType::InputContextFocusOut,
@@ -326,6 +328,9 @@ public:
         auto states = event.rawKey().states() &
                       KeyStates{KeyState::Mod1, KeyState::CapsLock, KeyState::Shift,
                                 KeyState::Ctrl, KeyState::Super};
+        if (phraseKey(ic, session, event, states)) {
+            return;
+        }
         if (states.test(KeyState::Super)) {
             states |= KeyState::Super2;
         }
@@ -573,24 +578,100 @@ private:
         return (method == "nova" || method == "nova-zrm") && !error && modified == settingsTime_;
     }
 
-    void voiceResult(InputContext *ic, const std::string &text, bool complete) {
+    // Show the prompt in the candidate window. Opening another application here
+    // would move focus away from the client before the new phrase is committed.
+    bool phraseKey(InputContext *ic, RimeSessionId session, KeyEvent &event, KeyStates states) {
         auto &current = state(ic);
-        auto &panel = ic->inputPanel();
-        panel.reset();
-        current.content.reset();
+        auto &draft = current.phrase;
+        const auto key = event.rawKey();
+        const auto sym = key.sym();
+        if (draft.text.empty()) {
+            if (event.isRelease() || (sym != FcitxKey_p && sym != FcitxKey_P) ||
+                !states.test(KeyState::Ctrl) || privateApp(ic->program())) {
+                return false;
+            }
+            const auto shortcut = setting("phrase_hotkey", "ctrl_shift_p");
+            states &= KeyStates{KeyState::Ctrl, KeyState::Mod1, KeyState::Shift, KeyState::Super};
+            if (!((shortcut == "ctrl_alt_p" && states == KeyStates{KeyState::Ctrl, KeyState::Mod1}) ||
+                  (shortcut == "ctrl_shift_p" && states == KeyStates{KeyState::Ctrl, KeyState::Shift}))) {
+                return false;
+            }
+            const auto *input = api_.get_input(session);
+            RIME_STRUCT(RimeContext, context);
+            if (!input || !*input || !api_.get_context(session, &context)) {
+                return true; // leave this shortcut unfiltered for the client
+            }
+            if (context.menu.num_candidates && context.menu.candidates[0].text) {
+                draft.text = context.menu.candidates[0].text;
+            }
+            api_.free_context(&context);
+            if (draft.text.empty()) {
+                return true;
+            }
+            if (current.idleTimer) {
+                current.idleTimer->setEnabled(false);
+            }
+        } else if (key.isModifier()) {
+            return true; // let the client see the matching modifier releases
+        } else if (event.isRelease()) {
+            event.filterAndAccept();
+            return true;
+        } else if (sym == FcitxKey_Escape ||
+                   states.testAny(KeyStates{KeyState::Ctrl, KeyState::Mod1, KeyState::Super})) {
+            draft = {};
+            update(ic, session);
+            if (sym == FcitxKey_Escape) {
+                event.filterAndAccept();
+            }
+            return true;
+        } else if (sym == FcitxKey_BackSpace && !draft.code.empty()) {
+            draft.code.pop_back();
+        } else if (sym >= FcitxKey_a && sym <= FcitxKey_z && draft.code.size() < 64) {
+            draft.code += static_cast<char>(sym);
+        } else if ((sym == FcitxKey_Return || sym == FcitxKey_KP_Enter) && !draft.code.empty()) {
+            event.filterAndAccept();
+            if (!draft.save(userData())) {
+                showStatus(ic, "短语未保存，请重试或按 Esc 取消");
+                return true;
+            }
+            const auto text = outputText(api_, session, draft.text.c_str());
+            draft = {};
+            api_.set_property(session, "nova_phrases_reload", "1");
+            api_.clear_composition(session);
+            ic->commitString(text);
+            instance_->resetCompose(ic);
+            update(ic, session);
+            return true;
+        }
+        event.filterAndAccept();
+        showStatus(ic, "添加短语「" + draft.text + "」  编码 " + draft.code + "▏  回车保存 · Esc 取消");
+        return true;
+    }
+
+    void showStatus(InputContext *ic, const std::string &text) {
+        struct Status {
+            std::string text;
+            NovaUIContent content{};
+        };
+        auto status = std::make_shared<Status>();
+        status->text = text;
+        status->content.preedit = status->text.c_str();
+        status->content.sel_location = -1;
+        state(ic).content = std::shared_ptr<const NovaUIContent>(status, &status->content);
+        ic->inputPanel().reset();
+        ic->inputPanel().setAuxUp(Text(text));
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+
+    void voiceResult(InputContext *ic, const std::string &text, bool complete) {
         if (!complete) {
-            // A status line outside the client preedit never enters the document.
-            struct Status {
-                std::string text;
-                NovaUIContent content{};
-            };
-            auto status = std::make_shared<Status>();
-            status->text = text;
-            status->content.preedit = status->text.c_str();
-            status->content.sel_location = -1;
-            current.content = std::shared_ptr<const NovaUIContent>(status, &status->content);
-            panel.setAuxUp(Text(text));
-        } else if (!text.empty() && current.session && allowVoice(ic)) {
+            showStatus(ic, text);
+            return;
+        }
+        auto &current = state(ic);
+        ic->inputPanel().reset();
+        current.content.reset();
+        if (!text.empty() && current.session && allowVoice(ic)) {
             ic->commitString(outputText(api_, current.session, text.c_str()));
             instance_->resetCompose(ic);
         }
@@ -600,6 +681,7 @@ private:
     void clear(InputContext *ic) {
         voice_.cancel(ic);
         auto &current = state(ic);
+        current.phrase = {};
         if (current.idleTimer) {
             current.idleTimer->setEnabled(false);
         }

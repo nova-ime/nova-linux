@@ -77,6 +77,50 @@ def dropdown(app, page, first):
                 widget.get_model().get_string(0) == first)
 
 
+def verify_phrases(app, directory):
+    from gi.repository import Gtk
+    import phrases
+
+    def dialog():
+        return next(w for w in Gtk.Window.get_toplevels() if isinstance(w, Gtk.Dialog) and w.get_visible())
+
+    def buffer(win):
+        return next(w for w in descendants(win.get_content_area()) if isinstance(w, Gtk.TextView)).get_buffer()
+
+    path = app.store.user / "nova_phrases.txt"
+    original = "# 保留原优先级\n星语\txy\talt\n"
+    path.write_text(original, encoding="utf-8")
+    raw = "星语\tXY\ttop\ncs\t测试短语\ncy,2=常用语\n非法编码\tc1\n你好\tnh\ttop\n"
+    for encoding in ("utf-8-sig", "utf-16", "gb18030"):
+        source = Path(directory) / encoding
+        source.write_bytes(raw.encode(encoding))
+        merged, _ = phrases.merge(original, phrases.read_source(source))
+        require(merged == original + "测试短语\tcs\n常用语\tcy\n你好\tnh\ttop\n",
+                f"Phrase import failed for {encoding} or changed an existing priority")
+    app.personal_editor()
+    win = dialog()
+    fields = [w for w in descendants(win.get_content_area()) if isinstance(w, Gtk.Entry)]
+    fields[0].set_text("XYSRF")
+    fields[1].set_text("星语输入法")
+    win.response(Gtk.ResponseType.ACCEPT)
+    require(phrases.read_current(path) == original + "星语输入法\txysrf\n", "Adding a phrase dropped user data")
+    app.personal_editor()
+    win = dialog()
+    buffer(win).set_text("覆盖\tfg\n")
+    path.write_text(merged, encoding="utf-8")
+    win.response(Gtk.ResponseType.ACCEPT)
+    require(win.get_visible() and phrases.read_current(path) == merged, "Concurrent phrase changes were lost")
+    win.response(Gtk.ResponseType.CANCEL)
+    blocked = path.with_name("nova_dict_blocked.txt")
+    blocked.write_text("测试\tce shi\n", encoding="utf-8")
+    app.personal_editor(blocked=True)
+    win = dialog()
+    buffer(win).set_text("")
+    win.response(Gtk.ResponseType.ACCEPT)
+    require(not phrases.read_current(blocked), "Restoring a blocked dictionary term failed")
+    print("Phrase editor, bulk import, concurrent writes and restoring blocked terms passed.")
+
+
 def verify_model_selection(app, directory):
     """A model plugin is imported, picked as the sentence model, protected while active, then dropped."""
     store = app.store
@@ -290,6 +334,7 @@ def main():
     require(app.stack.get_visible_child_name() == "options", "Could not open the options page")
     with tempfile.TemporaryDirectory() as directory:
         verify_model_selection(app, directory)
+        verify_phrases(app, directory)
     if market := os.environ.get("NOVA_TEST_MARKET"):
         verify_market_settings(app, Path(market))
         verify_market_install(app, Path(market))
