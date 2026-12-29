@@ -50,7 +50,7 @@ jobs:
       - name: Install Arch build dependencies
         if: matrix.target == 'arch'
         run: |
-          pacman -Syu --noconfirm --needed base-devel cmake git curl unzip python \
+          pacman -Syu --noconfirm --needed base-devel cmake git curl unzip python lua54 \
             dbus python-dbus python-gobject gtk4 xorg-server-xvfb xorg-xauth fcitx5 fcitx5-rime fontconfig boost leveldb marisa opencc yaml-cpp \
             extra-cmake-modules wayland wayland-protocols \
             vulkan-headers vulkan-icd-loader spirv-headers shaderc vulkan-swrast \
@@ -112,6 +112,12 @@ jobs:
           market=$(scripts/prepare-test-market.sh)
           NOVA_TEST_SETTINGS=1 NOVA_TEST_MARKET="$market" scripts/test.sh
           python3 -B tests/ibus-smoke.py --with-rime --market-dir "$market"
+
+      - name: Exercise pinned Lua suites and all in-repository marketplace archives
+        if: matrix.target == 'arch'
+        run: |
+          scripts/test-upstream.sh
+          python3 -B tests/market-smoke.py "$(scripts/prepare-test-market.sh)/.."
 
       - name: Render marketplace skins and verify hit targets
         if: matrix.target == 'arch'
