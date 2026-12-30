@@ -20,3 +20,16 @@ Release 中的 `install-arch-cn.sh` 自带版本及 HTTPS 镜像地址。从镜�
 在 GitHub Actions 中配置 `NOVA_OSS_BUCKET`、`NOVA_OSS_REGION`、`NOVA_OSS_ENDPOINT` 和 `NOVA_MIRROR_BASE_URL` 四个变量。公开镜像地址以 `/nova-linux` 结尾。上传凭据使用 `NOVA_OSS_ACCESS_KEY_ID` 和 `NOVA_OSS_ACCESS_KEY_SECRET` 两个 Actions Secrets。镜像文件位于 bucket 的 `nova-linux/releases/` 下，仅这些需要公开的对象设为公共读取。
 
 镜像已有的 Linux Release 时，在默认分支运行 **Publish Arch Linux port**，填写该 Release 的 tag 并选中 `mirror_existing`。流程会校验现有下载、上传镜像并更新说明和索引。
+
+### Niri 独立包
+
+`-niri.N` 后缀使用独立的镜像目录。普通发布索引和 GitHub Release 继续指向原有版本。按 [Niri 说明](niri.md) 在干净提交上构建和验证安装包后，从同一个提交导出配套源码，再运行镜像脚本。
+
+```bash
+version=v1.0.6.3-beta.14-niri.1
+name=nova-linux-$version-source
+git archive --prefix="$name/" --format=tar.gz -o ".build/dist/$name.tar.gz" HEAD
+scripts/publish-arch-mirror.sh "$version" .build/dist
+```
+
+上传脚本读取上述四个变量和 `OSS_ACCESS_KEY_ID`、`OSS_ACCESS_KEY_SECRET` 环境变量。仅对明确指定的文件设公开读取，拒绝覆盖同名对象，再逐个从 HTTPS 地址下载核对。Niri 目录的校验文件按顺序列出安装包、源码包及下载脚本。
