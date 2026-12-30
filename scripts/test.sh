@@ -15,6 +15,7 @@ export HOME="$temp/home" XDG_CACHE_HOME="$temp/cache" XDG_CONFIG_HOME="$temp/xdg
 export XDG_RUNTIME_DIR="$temp/run"
 mkdir -m 700 -p "$HOME" "$XDG_RUNTIME_DIR"
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET DBUS_SESSION_BUS_ADDRESS
+python3 -B "$root/scripts/phonoshape/test_index.py"
 "$root/scripts/install.sh" --standard-panel
 "$root/.build/engine/nova-smoke"
 smoke="$root/.build/engine/nova-vulkan-smoke"

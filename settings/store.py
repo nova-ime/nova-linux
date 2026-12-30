@@ -24,19 +24,29 @@ import scel2plugin
 OPTIONS = {
     "full_shape": ("全角字符", False),
     "ascii_punct": ("中文状态下使用英文标点", False),
-    "english": ("中英混输", True),
+    "english": ("中英混输", False),
+    "jianpin": ("简拼", False),
+    "typo_correct": ("智能纠错", False),
     "inline_candidate": ("在输入框中显示首选", True),
 }
 FUZZY_PAIRS = ("z-zh", "c-ch", "s-sh", "an-ang", "en-eng", "in-ing",
                "ian-iang", "uan-uang", "n-l", "f-h", "r-l")
 TYPES = {
+    "engine": "输入引擎", "phonoshape": "智能音形声明",
     "shuangpin": "双拼", "table": "形码", "aux": "辅助码", "dict": "词库",
     "theme": "主题", "keymap": "键位", "phrase": "短语", "algebra": "拼写规则", "punct": "符号与标点",
     "hook": "Lua 钩子", "model": "整句模型", "voice": "离线语音", "font": "字体",
 }
+CLASSIC = "engine-classic"
+PHONOSHAPE = "engine-phonoshape"
+ENGINES = {PHONOSHAPE: "输入法引擎 2.0（智能音形）", CLASSIC: "输入法引擎 1.0（经典）"}
+LEADS = {"": "无", ";": "分号 ;", "[": "左方括号 [", "/": "前置斜杠 /"}
 DEFAULT_ENABLED = {"zrm", "flypy", "mspy", "sogou", "aux-zrm", "aux-flypy", "aux-moqi"}
 THEMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色",
-          "colorblind-light": "浅色高辨识度", "colorblind": "深色高辨识度"}
+          "colorblind-light": "浅色高辨识度", "colorblind": "深色高辨识度",
+          "classic-light": "经典整句 · 浅色", "classic-dark": "经典整句 · 深色",
+          "horizontal-light": "横排单行 · 浅色", "horizontal-dark": "横排单行 · 深色",
+          "inputbox-light": "输入框 · 浅色", "inputbox-dark": "输入框 · 深色"}
 LAYOUT_TYPES = {"shuangpin", "table"}
 PROPERTIES = {"dict": "nova_dicts", "keymap": "nova_keymap_dirs",
               "phrase": "nova_phrases_dirs", "algebra": "nova_algebra_dirs",
@@ -362,9 +372,12 @@ class Store:
 
     def read(self):
         try:
-            return json.loads(self.settings.read_text(encoding="utf-8"))
+            config = json.loads(self.settings.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}
+            return {"engine": PHONOSHAPE}
+        # Before beta.15 no engine choice was stored. Preserve the old decoder.
+        config.setdefault("engine", CLASSIC)
+        return config
 
     @contextmanager
     def edit(self):
@@ -385,6 +398,7 @@ class Store:
             try:
                 manifest, errors = novaplugin.parse_manifest(path.read_text(encoding="utf-8"))
                 if (not errors and manifest.get("type") in TYPES and
+                        not (imported and (manifest["type"] == "engine" or manifest.get("id") in ENGINES)) and
                         novaplugin.ID_RE.fullmatch(manifest.get("id", ""))):
                     found[manifest["id"]] = Plugin(manifest, path.parent, imported)
             except OSError:
@@ -393,9 +407,13 @@ class Store:
         return dict(sorted(found.items()))
 
     def enabled(self, config, plugin):
+        if plugin.type == "engine":
+            return config.get("engine", PHONOSHAPE) == plugin.id
         return config.get("enabled", {}).get(plugin.id, plugin.imported or plugin.id in DEFAULT_ENABLED)
 
     def write(self, config):
+        if config.get("engine") not in ENGINES:
+            config["engine"] = PHONOSHAPE
         plugins = self.plugins(config)
         enabled = {pid: p for pid, p in plugins.items() if self.enabled(config, p)}
         layout = enabled.get(config.get("layout"))
@@ -406,6 +424,18 @@ class Store:
                               nova_layout_override="1" if layout.imported else "")
         elif config.get("layout") != "quanpin":
             config["layout"] = "quanpin"
+        aux = enabled.get(config.setdefault("aux", "aux-zrm"))
+        if not aux or aux.type != "aux" or not (aux.path / "codes.tsv").is_file():
+            config["aux"] = "aux-zrm"
+            config.pop("aux_build", None)
+            aux = enabled.get("aux-zrm")
+        properties["nova_ps_aux_dir"] = self.plugin_dir(aux) if aux else ""
+        if config.get("ps_aux_mode") not in ("explicit", "lower"):
+            config["ps_aux_mode"] = "explicit"
+        if config.get("ps_lead") not in LEADS:
+            config["ps_lead"] = ""
+        count = config.get("candidate_count", 8)
+        config["candidate_count"] = min(9, max(3, count)) if type(count) is int else 8
         replaced = config.get("migrated_fuzzy", {})
         for kind, prop in PROPERTIES.items():
             properties[prop] = "\n".join(
@@ -602,6 +632,8 @@ class Store:
             raise ValueError("\n".join(errors))
         if manifest.get("type") not in TYPES:
             raise ValueError("此版本尚未支持该插件类型。")
+        if manifest["type"] == "engine":
+            raise ValueError("请在「输入方式」选择内置引擎，暂不支持外部输入引擎。")
         manifest, errors, warnings = novaplugin.check(
             files, text, syllables=novaplugin.load_syllables(self.shared / "nova_quanpin.txt"),
             base=self.aux_statistics() if manifest["type"] == "aux" else None)
@@ -614,7 +646,7 @@ class Store:
             old = self.plugins(config).get(pid)
             if old and old.type != manifest["type"]:
                 raise ValueError("同 ID 插件的类型必须一致。")
-            if config.get("aux") == pid:
+            if config.get("aux") == pid and config.get("engine") == CLASSIC:
                 raise ValueError("请先切换到其他辅助码，再替换正在使用的插件。")
 
             def populate(path):
@@ -666,9 +698,12 @@ class Store:
         return manifest["name"], warnings
 
     def upgrade(self, previous_shared=None):
-        if not self.settings.is_file():
-            return
         with self.edit() as config:
+            # Older installers didn't create settings.json until the first edit.
+            if (not self.settings.exists() and previous_shared is not None and
+                    (previous_shared / "nova.schema.yaml").is_file() and
+                    not (previous_shared / "nova_aux/phonoshape.idx").is_file()):
+                config["engine"] = CLASSIC
             plugins = self.plugins(config)
             sources = {pid: plugin.path for pid, plugin in plugins.items()
                        if plugin.imported and plugin.type == "aux" and (plugin.path / "aux.tsv").is_file()}
@@ -720,17 +755,17 @@ class Store:
             for key in ("sp_abbrev", "last_alts", "quanpin_partial"):
                 config.get("options", {}).pop(key, None)
             config.pop("overview", None)
-            if config.get("aux_build"):
-                current = self.plugins(config).get(config.get("aux"))
-                if current and current.type == "aux" and self.enabled(config, current):
-                    config["aux_build"] = str(self.compile_aux(current))
-                else:
-                    config.pop("aux_build")
-                    config["aux"] = "aux-zrm"
+            self.sync_aux(config)
 
     def change_plugin(self, pid, enabled=None):
         with self.edit() as config:
             plugin = self.plugins(config)[pid]
+            if plugin.type == "engine":
+                if not enabled:
+                    raise ValueError("请启用另一个内置引擎。")
+                config["engine"] = pid
+                self.sync_aux(config)
+                return
             active = {config.get("layout"), config.get("aux"), config.get("model"),
                       config.get("theme", "").removeprefix("plugin:")}
             if enabled is not True and pid in active:
@@ -755,14 +790,23 @@ class Store:
 
     def select_aux(self, pid):
         with self.edit() as config:
-            if pid == "aux-zrm":
-                config.pop("aux_build", None)
-            else:
+            if pid != "aux-zrm":
                 plugin = self.plugins(config).get(pid)
                 if not plugin or plugin.type != "aux" or not self.enabled(config, plugin):
                     raise ValueError("辅助码插件当前不可用。")
-                config["aux_build"] = str(self.compile_aux(plugin))
             config["aux"] = pid
+            self.sync_aux(config)
+
+    def sync_aux(self, config):
+        # 2.0 reads codes.tsv directly. Classic dictionaries are cached by
+        # release and code table, so returning to 1.0 reuses only a matching build.
+        config.pop("aux_build", None)
+        if config.get("engine") != CLASSIC:
+            return
+        plugin = self.plugins(config).get(config.get("aux"))
+        if (plugin and plugin.type == "aux" and self.enabled(config, plugin)
+                and (plugin.id != "aux-zrm" or plugin.imported) and (plugin.path / "codes.tsv").is_file()):
+            config["aux_build"] = str(self.compile_aux(plugin))
 
     def compile_aux(self, plugin):
         # Read the same condensed no-aux entries used to build the stock lexicon.

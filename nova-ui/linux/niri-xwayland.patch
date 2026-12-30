@@ -1,71 +1,15 @@
 --- a/src/ui/classic/CMakeLists.txt
 +++ b/src/ui/classic/CMakeLists.txt
-@@ -53,6 +53,11 @@
+@@ -53,6 +53,12 @@
 
  if (ENABLE_X11)
  target_compile_definitions(classicui PRIVATE -DFCITX_XCB_EWMH)
 +if (NOVA_PORT)
 +    find_package(nlohmann_json REQUIRED)
++    target_compile_definitions(classicui PRIVATE NOVA_NIRI_POPUP)
 +    target_sources(classicui PRIVATE "${NOVA_UI}/linux/niri-popup.cpp")
 +    target_link_libraries(classicui nlohmann_json::nlohmann_json)
 +endif()
  endif()
 
  target_link_libraries(classicui
-diff --git a/src/ui/classic/xcbinputwindow.cpp b/src/ui/classic/xcbinputwindow.cpp
-index fd035db..95159f1 100644
---- a/src/ui/classic/xcbinputwindow.cpp
-+++ b/src/ui/classic/xcbinputwindow.cpp
-@@ -155,7 +155,7 @@ void XCBInputWindow::updatePosition(InputContext *inputContext) {
-         return;
-     }
-
--    const Rect &cursorRect = inputContext->cursorRect();
-+    const auto cursorRect = inputContext->cursorRect().translated(0, niriPopup_.offset());
-     const Rect *closestScreen = getClosestScreen(cursorRect);
-     xcb_params_configure_window_t wc;
-     wc.x = calculatePositionX(cursorRect, closestScreen);
-@@ -178,10 +178,23 @@ void XCBInputWindow::update(InputContext *inputContext) {
-         return;
-     }
-     auto oldVisible = visible();
-+    const bool samePanel =
-+        novaPanel_.visible() && inputContext_.get() == inputContext;
-     if (inputContext) {
-         updateDPI(inputContext);
-     }
-     auto [width, height] = InputWindow::update(inputContext);
-+    if (!novaPanel_.visible()) {
-+        niriPopup_.reset();
-+    } else if (!samePanel) {
-+        niriPopup_.measure(parent_->instance()->eventLoop(), ui_->ewmh(),
-+                           ui_->defaultScreen(), [this]() {
-+                               auto *ic = inputContext_.get();
-+                               if (ic && ic->hasFocus() && novaPanel_.visible()) {
-+                                   updatePosition(ic);
-+                               }
-+                           });
-+    }
-     if (!visible()) {
-         if (oldVisible) {
-             xcb_unmap_window(ui_->connection(), wid_);
-diff --git a/src/ui/classic/xcbinputwindow.h b/src/ui/classic/xcbinputwindow.h
-index b0c4230..181c376 100644
---- a/src/ui/classic/xcbinputwindow.h
-+++ b/src/ui/classic/xcbinputwindow.h
-@@ -12,6 +12,7 @@
- #include "fcitx-utils/rect.h"
- #include "fcitx/inputcontext.h"
- #include "inputwindow.h"
-+#include "niri-popup.h"
- #include "xcbui.h"
- #include "xcbwindow.h"
-
-@@ -38,6 +39,7 @@ private:
-                            const Rect *closestScreen) const;
-
-     xcb_atom_t atomBlur_;
-+    nova::NiriPopup niriPopup_;
- };
-
- } // namespace fcitx::classicui

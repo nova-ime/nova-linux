@@ -25,6 +25,15 @@ fi
 
 settings_patch="$root/nova-ui/linux/settings.patch"
 cmake_file=src/ui/classic/CMakeLists.txt
+# The first Niri preview patched positioning directly. Migrate only its
+# exact generated files before applying the shared X11 positioning patch.
+if [[ ${NOVA_NIRI:-0} == 1 &&
+      $(git -C "$src" hash-object "$cmake_file") == b6a09370db440b6c53e3b98bc7e798507c2e5912 &&
+      $(git -C "$src" hash-object src/ui/classic/xcbinputwindow.cpp) == 95159f101be82a9232a3982130987fa6fdf96670 &&
+      $(git -C "$src" hash-object src/ui/classic/xcbinputwindow.h) == 181c376c82b2b8a596373afaf4062ad21f52826d ]]; then
+    git -C "$src" restore --source=HEAD -- "$cmake_file" src/ui/classic/xcbinputwindow.{cpp,h}
+    git -C "$src" apply --include="$cmake_file" "$patch"
+fi
 # The pre-skin build already has the settings patch. Upgrade only its
 # known classicui CMake fragment, keeping any local source edits intact.
 if [[ $(git -C "$src" hash-object "$cmake_file") == 96d0a7628890e1b5f1e90b3696ce3b39c7f11d32 ]]; then
@@ -47,13 +56,15 @@ if ! git -C "$src" apply --reverse --check "$settings_patch" 2>/dev/null; then
     git -C "$src" apply "$settings_patch"
 fi
 
+extras=("$root/nova-ui/linux/popup-anchor.patch")
 if [[ ${NOVA_NIRI:-0} == 1 ]]; then
-    for extra in "$root"/nova-ui/linux/niri-{waylandim,xwayland}.patch; do
-        if ! git -C "$src" apply --reverse --check "$extra" 2>/dev/null; then
-            git -C "$src" apply "$extra"
-        fi
-    done
+    extras+=("$root"/nova-ui/linux/niri-{waylandim,xwayland}.patch)
 fi
+for extra in "${extras[@]}"; do
+    if ! git -C "$src" apply --reverse --check "$extra" 2>/dev/null; then
+        git -C "$src" apply "$extra"
+    fi
+done
 
 if [[ -n "$prefix" && -d "$prefix/share/pkgconfig" ]]; then
     export PKG_CONFIG_PATH="$prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"

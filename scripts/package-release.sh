@@ -29,6 +29,8 @@ if [[ "$tag" == *-niri.* ]]; then
 fi
 if [[ ! -x "$build/stage/bin/nova-deploy" || ! -s "$build/stage/lib/libnova.so" || ! -s "$build/nova-data/build/nova.prism.bin" ||
       ! -s "$build/nova-data/nova_lm/gpt2.gguf" || ! -x "$build/stage/bin/nova-voice" ||
+      ! -s "$build/nova-data/nova_aux/phonoshape.idx" || ! -s "$build/nova-data/nova_aux/phonoshape.lex" ||
+      ! -s "$build/nova-data/nova_aux/phonoshape.names" || ! -s "$build/nova-data/nova_themes/theme_spec.json" ||
       ! -x "$build/stage/bin/nova-voice-engine" || ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
         ( ! -s "$panel/lib/libnova-classicui.so" || ! -x "$build/stage/bin/nova-preview" || ! -s "$panel/classicui.conf" ) ) ]]; then
@@ -76,7 +78,7 @@ install -m755 "$build/stage/bin/"{nova-deploy,nova-voice,nova-voice-engine} "$bu
 install -Dm644 "$build/stage/lib/private/libonnxruntime.so.1" "$bundle/.build/stage/lib/private/libonnxruntime.so.1"
 cp -R -- "$build/stage/licenses/onnxruntime" "$bundle/licenses/"
 install -m755 "$root/settings/nova-settings" "$bundle/settings/"
-install -m644 "$root/settings/"{store.py,novaplugin.py,market.py,phrases.py,scel2plugin.py} "$bundle/settings/"
+install -m644 "$root/settings/"{store.py,novaplugin.py,market.py,phrases.py,scel2plugin.py,theme_editor.py} "$bundle/settings/"
 if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
     install -Dm755 "$build/stage/lib/private/libleveldb.so.1" "$bundle/.build/stage/lib/private/libleveldb.so.1"
 fi

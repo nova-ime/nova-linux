@@ -49,7 +49,7 @@ struct TextLayout {
     NovaUITheme *theme;
 };
 
-void fill(cairo_t *canvas, NovaUIRect rect, double radius) {
+void roundedRect(cairo_t *canvas, NovaUIRect rect, double radius) {
     radius = std::clamp(radius, 0.0, std::min(rect.width, rect.height) / 2);
     cairo_new_sub_path(canvas);
     if (radius == 0) {
@@ -64,7 +64,24 @@ void fill(cairo_t *canvas, NovaUIRect rect, double radius) {
         cairo_arc(canvas, rect.x + radius, rect.y + radius, radius, 2 * quarter, 3 * quarter);
     }
     cairo_close_path(canvas);
+}
+
+void fill(cairo_t *canvas, NovaUIRect rect, double radius) {
+    roundedRect(canvas, rect, radius);
     cairo_fill(canvas);
+}
+
+bool replaced(int role, unsigned int mask) {
+    switch (role) {
+    case NOVA_BOX_ROLE_PREEDIT_BG: return mask & NOVA_SKIN_REPLACE_PREEDIT;
+    case NOVA_BOX_ROLE_CANDIDATE_CARD: return mask & NOVA_SKIN_REPLACE_CANDIDATES;
+    case NOVA_BOX_ROLE_CHIP_BLUE: return mask & NOVA_SKIN_REPLACE_CHIP_BLUE;
+    case NOVA_BOX_ROLE_CHIP_PURPLE: return mask & NOVA_SKIN_REPLACE_CHIP_PURPLE;
+    case NOVA_BOX_ROLE_CHIP_ORANGE: return mask & NOVA_SKIN_REPLACE_CHIP_ORANGE;
+    case NOVA_BOX_ROLE_CHIP_GREEN: return mask & NOVA_SKIN_REPLACE_CHIP_GREEN;
+    case NOVA_BOX_ROLE_CHIP_FOCUS: return mask & NOVA_SKIN_REPLACE_CHIP_FOCUS;
+    default: return false;
+    }
 }
 
 void setColor(cairo_t *canvas, const NovaUITheme *theme, NovaUIColor color) {
@@ -133,7 +150,7 @@ std::pair<int, int> ClassicPanel::update(const NovaUIContent &content,
         reset();
         return {0, 0};
     }
-    padding_ = skin_ ? skin_->arrange(*nova_ui_layout_regions(layout_.get())) : NovaSkinInsets{};
+    padding_ = skin_ ? skin_->arrange(layout_.get()) : NovaSkinInsets{};
     return {static_cast<int>(std::ceil(view.width + padding_.left + padding_.right)),
             static_cast<int>(std::ceil(view.height + padding_.top + padding_.bottom))};
 }
@@ -149,7 +166,11 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
     cairo_set_operator(canvas, CAIRO_OPERATOR_OVER);
     cairo_translate(canvas, padding_.left, padding_.top);
     const auto &regions = *nova_ui_layout_regions(layout_.get());
-    if ((!skin_ || !skin_->paint(canvas)) && regions.has_backdrop) {
+    const auto mask = skin_ ? skin_->replaces() : 0u;
+    if (skin_) {
+        skin_->paint(canvas, NOVA_SKIN_Z_PANEL_BG);
+    }
+    if (!(mask & NOVA_SKIN_REPLACE_BACKDROP) && regions.has_backdrop) {
         setColor(canvas, theme, NOVA_COLOR_CARD);
         fill(canvas, regions.backdrop_rect, nova_ui_style_corner_radius(&style));
     }
@@ -174,6 +195,16 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
         setColor(canvas, theme, NOVA_COLOR_BRANCH);
         cairo_stroke(canvas);
     }
+    if (skin_) {
+        skin_->paint(canvas, NOVA_SKIN_Z_COMPONENT_BG);
+    }
+    for (int i = 0; i < view.tint_box_count; ++i) {
+        const auto &box = view.tint_boxes[i];
+        double rgba[4];
+        nova_ui_theme_color(theme, box.color, rgba);
+        cairo_set_source_rgba(canvas, rgba[0], rgba[1], rgba[2], 0.16);
+        fill(canvas, box.rect, box.radius);
+    }
     for (int i = 0; i < view.box_count; ++i) {
         const auto &box = view.boxes[i];
         const bool hovered = hovered_ && box.color == NOVA_COLOR_ALT_FILL &&
@@ -181,8 +212,24 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
                               hovered_->action == NOVA_ACTION_SELECT) &&
                              contains(hovered_->rect, box.rect.x + box.rect.width / 2,
                                       box.rect.y + box.rect.height / 2);
+        if (!hovered && view.box_roles && replaced(view.box_roles[i], mask)) {
+            continue;
+        }
         setColor(canvas, theme, hovered ? NOVA_COLOR_ALT_HOVER : box.color);
         fill(canvas, box.rect, box.radius);
+    }
+    for (int i = 0; i < view.stroke_count; ++i) {
+        const auto &stroke = view.strokes[i];
+        const auto &r = stroke.rect;
+        const double width = stroke.width;
+        if (width <= 0 || r.width <= width || r.height <= width) {
+            continue;
+        }
+        setColor(canvas, theme, stroke.color);
+        cairo_set_line_width(canvas, width);
+        roundedRect(canvas, {r.x + width / 2, r.y + width / 2, r.width - width, r.height - width},
+                    stroke.radius - width / 2);
+        cairo_stroke(canvas);
     }
 
     TextLayout text(context, activeTheme());
@@ -205,6 +252,9 @@ void ClassicPanel::paint(cairo_t *canvas, PangoContext *context) const {
         cairo_move_to(canvas, run.x, run.baseline -
             pango_units_to_double(pango_layout_get_baseline(text.layout.get())));
         pango_cairo_show_layout(canvas, text.layout.get());
+    }
+    if (skin_) {
+        skin_->paint(canvas, NOVA_SKIN_Z_PANEL_FG);
     }
     cairo_restore(canvas);
 }

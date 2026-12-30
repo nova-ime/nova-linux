@@ -14,8 +14,9 @@ namespace nova {
 class Skin {
 public:
     static std::unique_ptr<Skin> load(const std::filesystem::path &theme);
-    NovaSkinInsets arrange(const NovaUIRegions &regions);
-    bool paint(cairo_t *canvas) const;
+    NovaSkinInsets arrange(const NovaUILayout *layout);
+    unsigned int replaces() const;
+    void paint(cairo_t *canvas, int layer) const;
 
 private:
     using Surface = std::unique_ptr<cairo_surface_t, decltype(&cairo_surface_destroy)>;

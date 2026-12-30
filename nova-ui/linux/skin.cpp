@@ -135,18 +135,28 @@ std::unique_ptr<Skin> Skin::load(const std::filesystem::path &theme) {
     }
 }
 
-NovaSkinInsets Skin::arrange(const NovaUIRegions &regions) {
-    plan_.reset(nova_skin_arrange(spec_.get(), sizes_.data(), sizes_.size(), &regions));
+NovaSkinInsets Skin::arrange(const NovaUILayout *layout) {
+    int count = 0;
+    const auto *chips = nova_ui_layout_chips(layout, &count);
+    plan_.reset(nova_skin_arrange_v2(spec_.get(), sizes_.data(), sizes_.size(),
+                                     nova_ui_layout_regions(layout), chips, count));
     return plan_ ? nova_skin_plan_view(plan_.get())->extra : NovaSkinInsets{};
 }
 
-bool Skin::paint(cairo_t *canvas) const {
+unsigned int Skin::replaces() const {
+    return plan_ ? nova_skin_plan_view(plan_.get())->replaces : 0;
+}
+
+void Skin::paint(cairo_t *canvas, int layer) const {
     if (!plan_) {
-        return false;
+        return;
     }
     const auto &plan = *nova_skin_plan_view(plan_.get());
     for (int i = 0; i < plan.cmd_count; ++i) {
         const auto &cmd = plan.cmds[i];
+        if (cmd.z_layer != layer) {
+            continue;
+        }
         const auto &src = cmd.src_rect;
         auto dst = cmd.dst_rect;
         cairo_save(canvas);
@@ -179,7 +189,6 @@ bool Skin::paint(cairo_t *canvas) const {
         }
         cairo_restore(canvas);
     }
-    return true;
 }
 
 } // namespace nova

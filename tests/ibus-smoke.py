@@ -61,6 +61,87 @@ def send_keys(context, keys):
         context.ProcessKeyEvent(ord(char), code, RELEASE)
 
 
+def verify_engines(store, market, context, commits, preedits):
+    """Use the installed settings writer, not hand-written Rime properties."""
+    if store.read().get("engine") != "engine-phonoshape":
+        raise RuntimeError("A clean installation didn't default to engine 2.0")
+    keycodes = {k: start + i for start, keys in ((2, "1234567890"), (16, "qwertyuiop"),
+                (30, "asdfghjkl;'"), (44, "zxcvbnm,./")) for i, k in enumerate(keys)}
+    keycodes.update({"@": 3, " ": 57})
+
+    def expect(raw, expected):
+        commits.clear()
+        preedits.clear()
+        for key in raw:
+            mask = KEY_SHIFT if key == "@" or key.isupper() else 0
+            code = keycodes[key.lower()]
+            context.ProcessKeyEvent(ord(key), code, mask)
+            context.ProcessKeyEvent(ord(key), code, mask | RELEASE)
+        wait_for(lambda: bool(preedits) or bool(commits), f"No composition for {raw}")
+        if commits:
+            raise RuntimeError(f"Premature commit for {raw}: {commits!r}")
+        send_keys(context, ((" ", 57),))
+        wait_for(lambda: bool(commits), f"No commit for {raw}")
+        if commits != [expected]:
+            raise RuntimeError(f"{raw} expected {expected!r}, commits={commits!r}")
+
+    expect("wm", "wm")
+    expect("sho", "sho")
+    commits.clear()
+    send_keys(context, [(ch, keycodes[ch]) for ch in "zzsj "])
+    wait_for(lambda: bool(commits), "The compact time phrase did not commit")
+    if len(commits) != 1 or len(commits[0]) != 6 or not commits[0].isascii() or not commits[0].isdigit():
+        raise RuntimeError(f"Invalid compact time: {commits!r}")
+    time.strptime(commits[0], "%H%M%S")
+    with store.edit() as config:
+        config.update(layout="zrm", ps_aux_mode="lower", options={"jianpin": True})
+    expect("wopd", "我")
+    expect("wm", "我们")
+    expect("wo'm", "我们")
+    expect("rmb", "人民币")
+    store.select_aux("aux-moqi")
+    if store.read().get("aux_build"):
+        raise RuntimeError("2.0 compiled a classic dictionary")
+    expect("woga", "我")
+    with store.edit() as config:
+        config.update(layout="quanpin", options={"typo_correct": True}, ps_lead=";")
+    expect("ni;rx", "你")
+    expect("sho", "说")
+    expect("zhognguo", "中国")
+    store.select_aux("aux-zrm")
+    store.import_plugin(market / "wubi86")
+    with store.edit() as config:
+        config["layout"] = "wubi86"
+    expect("wqiy", "你")
+    store.import_plugin(market / "aux-moran")
+    store.select_aux("aux-moran")
+    with store.edit() as config:
+        config.update(layout="quanpin", theme="inputbox-light", ps_lead="", options={})
+    expect("niRE", "你")
+    expect("jintian,3dian", "今天，3点")
+    expect("zhangsan123@qq.com", "zhangsan123@qq.com")
+    # Exercise both directions of an actual prebuilt directory change while
+    # Fcitx is running, including returning to the original built-in table.
+    store.select_aux("aux-flypy")
+    store.change_plugin("engine-classic", True)
+    if not Path(store.read()["aux_build"]).joinpath("nova_wx.table.bin").is_file():
+        raise RuntimeError("Returning to classic did not prepare the selected auxiliary table")
+    expect("niRX", "你")
+    expect("jintian,3dian", "今天，3点")
+    store.select_aux("aux-zrm")
+    expect("niRE", "你")
+    with store.edit() as config:
+        config.update(theme="auto", options={"english": True})
+    expect("wo'nova", "我nova")
+    expect("zhege'novahaoyong", "这个nova好用")
+    expect("xi'an", "西安")
+    store.change_plugin("engine-phonoshape", True)
+    expect("ba'nova", "把nova")
+    expect("zhege'novahaoyong", "这个nova好用")
+    expect("nihao", "你好")
+    print("nova: both engines, live auxiliary dictionaries, Wubi, toggles, input box and email passed")
+
+
 def verify_market(store, market, context, commits, preedits):
     for name in ("symbols", "datetime", "emoji", "pending-punctuation", "sp-single-letter"):
         store.import_plugin(market / name)
@@ -89,6 +170,8 @@ def verify_market(store, market, context, commits, preedits):
     expect_commit(((".", 52),), "。")
     expect_commit((("x", 45), ("i", 23), ("e", 18), ("x", 45), ("i", 23), ("e", 18), (" ", 57)), "谢谢")
 
+    # The optional single-letter keymap is specific to classic shuangpin.
+    store.change_plugin("engine-classic", True)
     with store.edit() as config:
         config["layout"] = "zrm"
     expect_commit((("n", 49), (" ", 57)), "你")
@@ -331,6 +414,8 @@ def verify_input(bus, with_rime, aux=None, store=None, market=None):
         print("nova: rebuilt Wubi auxiliary code niWQ committed 你")
 
     if market is not None:
+        if not aux:
+            verify_engines(store, market, context, commits, preedits)
         verify_market(store, market, context, commits, preedits)
         properties = dbus.Interface(bus.get_object(IBUS, path), dbus.PROPERTIES_IFACE)
         verify_voice(store, context, commits, properties)
@@ -341,11 +426,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--with-rime", action="store_true", help="also test the installed fcitx5-rime add-on")
     parser.add_argument("--installer", type=Path, help="install an extracted release bundle using its default mode")
-    parser.add_argument("--wubi-aux", action="store_true", help="locally rebuild and use the bundled Wubi auxiliary dictionary")
+    parser.add_argument("--wubi-aux", action="store_true", help="rebuild the classic Wubi auxiliary dictionary from the market")
     parser.add_argument("--market-dir", type=Path, help="test import and live use of plugins from nova-plugins/plugins")
     parser.add_argument("--voice-pack", type=Path, help="use the real local .novaplugin voice pack")
     parser.add_argument("--voice-sample", type=Path, help="test .f32le PCM (16 kHz mono) with the real engine")
     args = parser.parse_args()
+    if args.wubi_aux and not args.market_dir:
+        parser.error("--wubi-aux requires --market-dir")
     if bool(args.voice_pack) != bool(args.voice_sample) or (args.voice_pack and not args.market_dir):
         parser.error("--voice-pack and --voice-sample require each other and --market-dir")
     root = Path(__file__).resolve().parents[1]
@@ -386,11 +473,14 @@ def main():
             store = Store(directory / "data")
         if args.market_dir:
             prepare_voice(store, env, args.voice_pack, args.voice_sample)
+            (store.user / "nova_phrases.txt").write_text("{{time_compact}}\tzzsj\n", encoding="utf-8")
         if args.wubi_aux:
+            store.import_plugin(args.market_dir / "aux-wubi")
+            store.change_plugin("engine-classic", True)
             store.select_aux("aux-wubi")
 
         with start_process("dbus-daemon", "--session", "--nofork", "--print-address=1",
-                           stdout=subprocess.PIPE, text=True) as daemon:
+                           env=env, stdout=subprocess.PIPE, text=True) as daemon:
             address = daemon.stdout.readline().strip()
             if not address:
                 raise RuntimeError("Could not start the isolated D-Bus daemon")

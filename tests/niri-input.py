@@ -122,9 +122,11 @@ def click_alternative():
     width, height, left, top = map(int, re.search(r"(\d+)x(\d+)([-+]\d+)([-+]\d+)", panel).groups())
     layout = focus()["layout"]
     tile_x, tile_y = layout["tile_pos_in_workspace_view"]
-    # First alternative, below the blue top choice in the default skin.
-    xt.XTestFakeMotionEvent(display, 0, round(tile_x + left + width * .6),
-                            round(tile_y + top + height * .5), 0)
+    # The default panel has eight rows plus the coding line, top choice and
+    # margins. The pager widens the last row, not the first alternative.
+    row = height / (8 + 3)
+    xt.XTestFakeMotionEvent(display, 0, round(tile_x + left + min(width * .4, row * 2)),
+                            round(tile_y + top + row * 3), 0)
     x.XSync(display, False)
     time.sleep(.2)
     for down in (True, False):

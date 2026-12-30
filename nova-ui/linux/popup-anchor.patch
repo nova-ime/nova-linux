@@ -1,0 +1,91 @@
+--- a/src/ui/classic/xcbinputwindow.cpp
++++ b/src/ui/classic/xcbinputwindow.cpp
+@@ -10,6 +10,7 @@
+ #include <algorithm>
+ #include <climits>
+ #include <cstdint>
++#include <cstdlib>
+ #include <vector>
+ #include <cairo.h>
+ #include <xcb/xcb.h>
+@@ -155,7 +156,26 @@
+         return;
+     }
+
+-    const Rect &cursorRect = inputContext->cursorRect();
++    auto cursorRect = inputContext->cursorRect();
++    if (novaPanel_.visible()) {
++        if (inputContext_.get() != inputContext || !inputContext->hasFocus()) {
++            return;
++        }
++        cursorRect = novaAnchor_.resolve(cursorRect, ui_->screenRects(), [this]() {
++            auto *conn = ui_->connection();
++            auto cookie = xcb_query_pointer(conn, ui_->root());
++            auto *reply = xcb_query_pointer_reply(conn, cookie, nullptr);
++            Rect rect;
++            if (reply && reply->same_screen) {
++                rect.setPosition(reply->root_x, reply->root_y).setSize(0, 0);
++            }
++            std::free(reply);
++            return rect;
++        });
++#ifdef NOVA_NIRI_POPUP
++        cursorRect = cursorRect.translated(0, niriPopup_.offset());
++#endif
++    }
+     const Rect *closestScreen = getClosestScreen(cursorRect);
+     xcb_params_configure_window_t wc;
+     wc.x = calculatePositionX(cursorRect, closestScreen);
+@@ -178,10 +198,28 @@
+         return;
+     }
+     auto oldVisible = visible();
++    const bool samePanel =
++        novaPanel_.visible() && inputContext_.get() == inputContext;
+     if (inputContext) {
+         updateDPI(inputContext);
+     }
+     auto [width, height] = InputWindow::update(inputContext);
++    if (!samePanel || !novaPanel_.visible()) {
++        novaAnchor_.reset();
++    }
++#ifdef NOVA_NIRI_POPUP
++    if (!novaPanel_.visible()) {
++        niriPopup_.reset();
++    } else if (!samePanel) {
++        niriPopup_.measure(parent_->instance()->eventLoop(), ui_->ewmh(),
++                           ui_->defaultScreen(), [this]() {
++                               auto *ic = inputContext_.get();
++                               if (ic && ic->hasFocus() && novaPanel_.visible()) {
++                                   updatePosition(ic);
++                               }
++                           });
++    }
++#endif
+     if (!visible()) {
+         if (oldVisible) {
+             xcb_unmap_window(ui_->connection(), wid_);
+--- a/src/ui/classic/xcbinputwindow.h
++++ b/src/ui/classic/xcbinputwindow.h
+@@ -12,6 +12,10 @@
+ #include "fcitx-utils/rect.h"
+ #include "fcitx/inputcontext.h"
+ #include "inputwindow.h"
++#include "popup-anchor.h"
++#ifdef NOVA_NIRI_POPUP
++#include "niri-popup.h"
++#endif
+ #include "xcbui.h"
+ #include "xcbwindow.h"
+
+@@ -38,6 +42,10 @@
+                            const Rect *closestScreen) const;
+
+     xcb_atom_t atomBlur_;
++    nova::PopupAnchor novaAnchor_;
++#ifdef NOVA_NIRI_POPUP
++    nova::NiriPopup niriPopup_;
++#endif
+ };
+
+ } // namespace fcitx::classicui

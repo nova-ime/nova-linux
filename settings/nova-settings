@@ -20,8 +20,10 @@ from threading import Thread
 
 import market
 import phrases as phrase_store
+from theme_editor import ThemeEditor
 from novaplugin import compare_versions, parse_finite_num
-from store import (DICT_SUFFIXES, FUZZY_PAIRS, LAYOUT_TYPES, OPTIONS, THEMES, TYPES, Store,
+from store import (CLASSIC, DICT_SUFFIXES, ENGINES, FUZZY_PAIRS, LAYOUT_TYPES, LEADS,
+                   OPTIONS, PHONOSHAPE, THEMES, TYPES, Store,
                    export_theme, model_role, read_theme, setting_choices, setting_specs)
 
 APP_ID = ("org.novaime.Niri.Settings" if os.environ.get("NOVA_NIRI_INSTANCE") == "1"
@@ -194,20 +196,53 @@ class Settings(Gtk.Application):
         return {p.id: p.manifest["name"] for p in self.plugins.values()
                 if p.type in kind and self.store.enabled(self.config, p)}
 
+    def select_engine(self, pid):
+        self.task(lambda: self.store.change_plugin(pid, True),
+                  f"已切换到{ENGINES[pid]}。", background=pid == CLASSIC)
+
     def input_page(self, panel):
         panel.append(label("输入方式", "title-2"))
+        engine = self.config.get("engine", PHONOSHAPE)
+        self.choose(panel, "拼音引擎", ENGINES, engine, self.select_engine)
+        pid = self.config.get("layout", "quanpin")
+        layout = self.plugins.get(pid)
+        table = layout and layout.type == "table"
         self.choose(panel, "默认打法", {"quanpin": "全拼", **self.choices(LAYOUT_TYPES)},
-                    self.config.get("layout", "quanpin"), lambda pid: self.set_value("layout", pid))
+                    pid, lambda pid: self.set_value("layout", pid))
         panel.append(label("使用 Fcitx 的「Nova 星语（全拼）」入口可跟随此设置。"
                            "已有的「Nova 星语（自然码）」入口仍可直接切回自然码。", "dim-label"))
-        self.choose(panel, "辅助码", {"aux-zrm": "自然码形码", **self.choices({"aux"})},
-                    self.config.get("aux", "aux-zrm"),
-                    lambda pid: self.task(lambda: self.store.select_aux(pid),
-                                          "辅助码已保存。重新启动 Fcitx 5 后生效。", background=True))
-        panel.append(label("在音节后输入两个大写字母筛选汉字。切换辅助码时会在本机编译词库。", "dim-label"))
+        if table:
+            panel.append(label("当前使用纯形码，切回拼音后会继续使用所选引擎和辅助码。", "dim-label"))
+        else:
+            self.choose(panel, "辅助码", {"aux-zrm": "自然码形码", **self.choices({"aux"})},
+                        self.config.get("aux", "aux-zrm"),
+                        lambda pid: self.task(lambda: self.store.select_aux(pid),
+                                              "辅助码已切换。", background=engine == CLASSIC))
+        if not table and engine == PHONOSHAPE:
+            modes = {"explicit": "大写或其它", "lower": "小写直输"}
+            mode = "explicit" if pid == "quanpin" else self.config.get("ps_aux_mode", "explicit")
+            control = self.choose(panel, "辅助码输入", modes, mode,
+                                  lambda value: self.set_value("ps_aux_mode", value))
+            control.set_sensitive(pid != "quanpin")
+            if mode == "explicit":
+                leads = dict(LEADS)
+                if layout and str(layout.manifest.get("semicolon")).lower() == "true":
+                    del leads[";"]
+                lead = self.config.get("ps_lead", "")
+                self.choose(panel, "前置引导键", leads, lead,
+                            lambda value: self.set_value("ps_lead", value))
+                if lead not in leads:
+                    panel.append(label("该双拼方案使用分号拼音节，已暂停分号引导。", "dim-label"))
+                panel.append(label("输入大写辅助码筛字，或在句末按反引号 ` 补码。"
+                                   "全拼固定使用此模式，双拼可选择小写直输。", "dim-label"))
+            else:
+                panel.append(label("双拼后直接输入小写辅助码，例如自然码配自然码形码输入 wopd 得到「我」。"
+                                   "小写直输时暂停双拼错键纠正。", "dim-label"))
+            panel.append(label("切换辅助码即时生效。部分旧版简拼和纠错插件仅在 1.0 中启用。", "dim-label"))
+        elif not table:
+            panel.append(label("在音节后输入两个大写字母筛字。首次切换辅助码时会在本机编译词库。", "dim-label"))
         actions = box()
         actions.append(button("管理插件", lambda: self.stack.set_visible_child_name("plugins")))
-        pid = self.config.get("layout", "quanpin")
         if pid in self.plugins and self.plugins[pid].type == "shuangpin":
             actions.append(button("查看双拼键位", lambda: self.keymap(self.plugins[pid])))
         actions.set_halign(Gtk.Align.START)
@@ -220,6 +255,15 @@ class Settings(Gtk.Application):
             control = Gtk.CheckButton(label=text, active=values.get(key, default))
             control.connect("toggled", lambda widget, key=key: self.set_value(key, widget.get_active(), True))
             panel.append(control)
+        panel.append(label("简拼和智能纠错适用于引擎 2.0 和 1.0 全拼。1.0 双拼请在插件页启用相应扩展。"
+                           "关闭智能纠错不会关闭模糊音。", "dim-label"))
+        if (self.config.get("engine") == PHONOSHAPE and self.config.get("ps_aux_mode") == "lower" and
+                self.config.get("properties", {}).get("nova_layout_type") == "shuangpin" and
+                values.get("english")):
+            panel.append(label("小写直输优先保留双拼和辅助码。短英文可用大写或驼峰写法，"
+                               "例如 AI 和 macOS。", "dim-label"))
+        self.choose(panel, "每页候选词上限", {i: f"{i} 个" for i in range(3, 10)},
+                    self.config.get("candidate_count", 8), lambda n: self.set_value("candidate_count", n))
         models = {"": "Nova-1（内置）"}
         models.update({p.id: p.manifest["name"] for p in self.plugins.values()
                        if p.type == "model" and model_role(p) == "primary" and self.store.enabled(self.config, p)})
@@ -306,7 +350,7 @@ class Settings(Gtk.Application):
         image.set_size_request(-1, 100)
         return image
 
-    def preview_theme(self, preview, selection, plugin):
+    def preview_theme(self, preview, selection, plugin, draft=None):
         for child in (preview.get_first_child(), preview.get_last_child()):
             if child and child.get_parent() == preview:
                 preview.remove(child)
@@ -339,8 +383,13 @@ class Settings(Gtk.Application):
 
         def render():
             try:
-                png = subprocess.run([str(renderer), str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     check=True, timeout=5).stdout
+                with tempfile.TemporaryDirectory(prefix="nova-preview-") as work:
+                    target = path
+                    if draft is not None:
+                        target = Path(work) / "theme.yaml"
+                        target.write_text(draft, encoding="utf-8")
+                    png = subprocess.run([str(renderer), str(target)], stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, check=True, timeout=5).stdout
             except (OSError, subprocess.SubprocessError):
                 png = None
             GLib.idle_add(display, png)
@@ -390,6 +439,7 @@ class Settings(Gtk.Application):
         links.append(self.studio_control())
         panel.append(links)
         select(selected)
+        panel.append(label("输入框主题会在组字时暂存标点和数字。按 Tab 聚焦词块后可用数字选词，空格提交整句。", "dim-label"))
         panel.append(label("选择后先预览，点击「应用主题」才会切换。用工坊编辑可保留图片图层，"
                            "保存后将 .novaplugin 拖回设置窗口即可导入。", "dim-label"))
         panel.append(label("Nova 彩色候选窗使用这里的主题。普通候选窗的外观由桌面或 Fcitx 管理。",
@@ -401,34 +451,54 @@ class Settings(Gtk.Application):
         source = source if source and source.is_file() else self.store.shared / "nova_themes/light.yaml"
         try:
             text = source.read_text(encoding="utf-8")
-        except OSError as error:
+            editor = ThemeEditor(self.store.shared / "nova_themes/theme_spec.json", text)
+        except (OSError, ValueError) as error:
             self.report(str(error))
             return
         dialog = Gtk.Dialog(transient_for=self.window, modal=True, title="编辑自定义主题")
-        dialog.set_default_size(600, 480)
+        dialog.set_default_size(620, 650)
         dialog.add_button("取消", Gtk.ResponseType.CANCEL)
         dialog.add_button("保存并应用", Gtk.ResponseType.ACCEPT)
         content = dialog.get_content_area()
         content.append(label("此处只保存配色和排版参数。要保留图片图层，请用皮肤工坊编辑副本。"))
-        scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        editor = Gtk.TextView(monospace=True, left_margin=10, right_margin=10)
-        buffer = editor.get_buffer()
-        buffer.set_text(text)
-        scroll.set_child(editor)
-        content.append(scroll)
+        preview = box(True, 2)
+        content.append(preview)
+        content.append(editor)
+        status = label("", "error")
+        content.append(status)
+        timer = None
+
+        def refresh():
+            nonlocal timer
+            timer = None
+            problem = editor.problem()
+            status.set_text(problem or "")
+            if not problem and dialog.get_visible():
+                self.preview_theme(preview, selected, None, editor.text())
+            return GLib.SOURCE_REMOVE
+
+        def changed(*_):
+            nonlocal timer
+            if timer:
+                GLib.source_remove(timer)
+            timer = GLib.timeout_add(220, refresh)
 
         def response(widget, result):
             if result == Gtk.ResponseType.ACCEPT:
-                content = buffer.get_text(*buffer.get_bounds(), False)
-                if len(content.encode()) > 64 * 1024 or not re.search(r"^name:\s*\S", content, re.M):
-                    editor.set_tooltip_text("主题最多 64 KiB，且需要 name 字段。")
-                    self.report("主题最多 64 KiB，且需要 name 字段。")
+                problem = editor.problem()
+                if problem:
+                    status.set_text(problem)
                     return
+                content = editor.text()
                 self.task(lambda: self.store.edit_theme(content))
+            if timer:
+                GLib.source_remove(timer)
             widget.destroy()
 
+        editor.buffer.connect("changed", changed)
         dialog.connect("response", response)
         dialog.present()
+        refresh()
 
     def voice_page(self, panel):
         panel.append(label("离线语音输入", "title-2"))
@@ -477,7 +547,8 @@ class Settings(Gtk.Application):
         actions.append(button("打开插件市场", self.open_market))
         panel.append(actions)
         panel.append(label("也可以把插件包、搜狗细胞词库、Rime 词库或制表符分隔的文本拖到窗口中。", "dim-label"))
-        active = {self.config.get("layout"), self.config.get("aux"), self.config.get("model"),
+        active = {self.config.get("layout"), self.config.get("aux", "aux-zrm"), self.config.get("model"),
+                  self.config.get("engine", PHONOSHAPE),
                   self.config.get("theme", "").removeprefix("plugin:")}
         for plugin in sorted(self.plugins.values(), key=lambda p: (p.type, p.manifest["name"])):
             row = box()
@@ -502,9 +573,12 @@ class Settings(Gtk.Application):
             if self.migrated(plugin):
                 description.append(label("已迁移到「选项 → 模糊音」，可移除旧插件。", "dim-label"))
             switch.set_sensitive(plugin.id not in active and not self.migrated(plugin))
-            switch.connect("notify::active",
-                           lambda widget, _, pid=plugin.id: self.task(
-                               lambda: self.store.change_plugin(pid, widget.get_active())))
+            if plugin.type == "engine":
+                switch.connect("notify::active", lambda widget, _, pid=plugin.id: self.select_engine(pid))
+            else:
+                switch.connect("notify::active",
+                               lambda widget, _, pid=plugin.id: self.task(
+                                   lambda: self.store.change_plugin(pid, widget.get_active())))
             row.append(switch)
             if plugin.type == "theme" and switch.get_active() and plugin.id not in active:
                 use = button("应用", lambda p=plugin: self.set_value("theme", "plugin:" + p.id))
@@ -754,6 +828,15 @@ class Settings(Gtk.Application):
         panel.append(label("使用说明", "title-2"))
         panel.append(label("空格上屏首选，数字键选择候选，单按 Shift 切换中英文。"))
         panel.append(label("Tab 切换词块，Shift+Tab 逐字选字，方向键移动光标，Page Up 和 Page Down 翻页。"))
+        panel.append(label("智能音形", "title-3"))
+        panel.append(label("在「输入方式」选择引擎 2.0。全拼配自然码形码，输入 niRE 得到「你」。"
+                           "自然码双拼配自然码形码并开启「小写直输」，输入 wopd 得到「我」。"))
+        panel.append(label("在「选项」按需开启简拼或智能纠错。试试简拼 wm → 我们、"
+                           "全拼纠错 zhognguo → 中国。"))
+        panel.append(label("输入框主题", "title-3"))
+        panel.append(label("在「外观」应用输入框主题，输入 jintian,3dian 后按空格上屏「今天，3点」。"
+                           "要用数字选词，先按 Tab 聚焦词块。"))
+        panel.append(Gtk.LinkButton.new_with_label(f"{SITE}/blob/nova/docs/usage.md", "设置与使用"))
         panel.append(Gtk.LinkButton.new_with_label(f"{SITE}/blob/nova/docs/compatibility.md", "桌面和应用兼容性"))
 
     def advanced_page(self, panel):
@@ -863,6 +946,7 @@ class Settings(Gtk.Application):
             row.append(button("添加", add))
             row.append(button("导入文件…", choose))
             body.append(row)
+            body.append(label("短语中可使用 {{time_compact}} 插入六位时间，例如 093015。", "dim-label"))
         scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scroll.set_child(editor)
         body.append(scroll)

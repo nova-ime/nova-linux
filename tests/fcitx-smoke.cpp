@@ -141,11 +141,19 @@ void run(Instance &instance) {
     engine->call<INova::panelAction>(&first, NOVA_ACTION_PIN, 1);
     tree = engine->call<INova::content>(&first);
     require(static_cast<bool>(tree), "Clicking an alternative dismissed the composition");
-    require(std::any_of(tree->blocks, tree->blocks + tree->block_count,
-                        [&](const NovaUIBlock &value) {
-        return value.pinned && value.from == from && value.to == to &&
-               value.word.text == replacement;
-    }), "Clicking an alternative did not pin the replacement");
+    // 2.0 can re-segment a chosen phrase into several adjacent pinned words.
+    // Require the exact same covered span and every character of the choice.
+    std::string pinned;
+    auto next = from;
+    for (int i = 0; i < tree->block_count && next < to; ++i) {
+        const auto &part = tree->blocks[i];
+        if (part.pinned && part.from == next) {
+            pinned += part.word.text;
+            next = part.to;
+        }
+    }
+    require(next == to && pinned == replacement && first.commits.size() == 2,
+            "Clicking an alternative did not pin the replacement");
 
     second.focusIn();
     require(!engine->call<INova::content>(&first), "Switching apps left a stale panel");
@@ -194,7 +202,7 @@ void run(Instance &instance) {
     const auto settings = data / "nova/settings.json";
     {
         std::ofstream config(settings);
-        config << "layout: flypy\nproperties:\n  nova_layout_type: shuangpin\n"
+        config << "layout: flypy\noptions: {english: true}\nproperties:\n  nova_layout_type: shuangpin\n"
                << "  nova_layout_dir: " << layout.string() << "/\n";
     }
     second.type("nihc");
@@ -301,7 +309,7 @@ void run(Instance &instance) {
         require(second.commits.back() == "軟件", "Traditional output was not committed");
         {
             std::ofstream config(settings);
-            config << "layout: quanpin\nproperties:\n  nova_aux_scheme: zrm\n  nova_hooks: |\n";
+            config << "layout: quanpin\noptions: {english: true}\nproperties:\n  nova_aux_scheme: zrm\n  nova_hooks: |\n";
             for (const auto *id : {"component-lookup", "english-complete", "aux-code-hint"}) {
                 config << "    " << (path / id).string() << "/\n";
             }
@@ -375,6 +383,66 @@ void run(Instance &instance) {
     require(second.inputPanel().auxUp().empty() && second.inputPanel().clientPreedit().empty(),
             "Focus change did not cancel quick phrase mode");
     std::cout << "Quick phrase capture, cancellation, deduplication and immediate reload passed.\n";
+
+    for (const int count : {3, 9}) {
+        const auto theme = data / "nova-data/nova_themes/inputbox-light.yaml";
+        std::ofstream(settings) << "engine: engine-" << (count == 3 ? "phonoshape" : "classic")
+                                << "\ncandidate_count: " << count
+                                << "\ntheme_path: " << theme.string() << '\n';
+        const auto preedit = [&] { return second.inputPanel().clientPreedit().toString(); };
+        second.commits.clear();
+        second.type("ni");
+        const auto alternative = [&](const char *page) -> std::string {
+            auto content = engine->call<INova::content>(&second);
+            require(content && content->block_count == 1 && content->blocks[0].alt_count == count,
+                    "The engine did not apply the configured page size");
+            require(std::string_view(content->blocks[0].page).find(page) == 0, "Unexpected page number");
+            return content->blocks[0].alts[0].text;
+        };
+        second.press(Key(FcitxKey_Tab));
+        const auto initial = alternative("1/");
+        second.press(Key(FcitxKey_Page_Down));
+        require(alternative("2/") != initial, "Page Down did not advance the candidate list");
+        second.press(Key(FcitxKey_Page_Up));
+        require(alternative("1/") == initial, "Page Up did not restore the first candidate");
+        second.press(Key(FcitxKey_Escape));
+        second.press(Key(FcitxKey_Escape));
+
+        second.type("nihao1");
+        require(second.commits.empty() && preedit() == "你好1", "An unfocused digit selected a candidate");
+        second.press(Key(FcitxKey_BackSpace));
+        second.press(Key(FcitxKey_KP_3));
+        require(second.commits.empty() && preedit() == "你好3", "A keypad digit escaped the input box");
+        second.press(Key(FcitxKey_BackSpace));
+        require(preedit() == "你好", "Backspace did not restore the previous clause");
+        second.press(Key(FcitxKey_Escape));
+
+        for (bool click : {true, false}) {
+            second.commits.clear();
+            second.type("ni");
+            if (!click) {
+                second.press(Key(FcitxKey_Tab));
+            }
+            const auto chosen = alternative("1/");
+            if (click) {
+                engine->call<INova::panelAction>(&second, NOVA_ACTION_PIN, 1);
+            } else {
+                second.type("1");
+            }
+            // A complete single word may commit immediately or stay pinned.
+            if (second.commits.empty()) {
+                require(preedit() == chosen, "Selecting an alternative entered a digit instead");
+                second.press(Key(FcitxKey_space));
+            }
+            require(second.commits == std::vector<std::string>{chosen},
+                    "Choosing a candidate did not commit exactly the selected word");
+        }
+        second.type("nihao1");
+        require(preedit() == "你好1", "Clicking a candidate permanently disabled input box mode");
+        second.press(Key(FcitxKey_Escape));
+        std::filesystem::remove(settings);
+    }
+    std::cout << "Both input boxes passed keypad, page size, paging, pointer and Tab selection checks.\n";
 
     second.setCapabilityFlags(CapabilityFlag::Password);
     require(!second.press(Key(FcitxKey_a)), "Password input was sent to Nova");

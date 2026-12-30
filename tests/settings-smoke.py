@@ -77,6 +77,70 @@ def dropdown(app, page, first):
                 widget.get_model().get_string(0) == first)
 
 
+def verify_engines(app):
+    from store import CLASSIC, ENGINES, PHONOSHAPE
+
+    for index, expected in ((1, CLASSIC), (0, PHONOSHAPE)):
+        dropdown(app, "input", ENGINES[PHONOSHAPE]).set_selected(index)
+        finish_tasks(app)
+        config = app.store.read()
+        plugins = app.store.plugins(config)
+        require(config["engine"] == expected and
+                [pid for pid in ENGINES if app.store.enabled(config, plugins[pid])] == [expected],
+                "The engine selector and plugin state disagree")
+    control = dropdown(app, "input", "大写或其它")
+    require(not control.get_sensitive(), "Full pinyin incorrectly allows lowercase auxiliary codes")
+    dropdown(app, "options", "3 个").set_selected(6)
+    finish_tasks(app)
+    require(app.store.read()["candidate_count"] == 9, "Candidate count was not saved")
+    print("Engine selection, plugin exclusivity and candidate count passed.")
+
+
+def verify_theme_editor(app):
+    from gi.repository import Gtk
+    from theme_editor import ThemeEditor, fields
+
+    app.stack.set_visible_child_name("look")
+    app.theme_editor("light")
+    dialog = next(win for win in Gtk.Window.get_toplevels() if isinstance(win, Gtk.Dialog))
+    editor = next(w for w in descendants(dialog) if isinstance(w, ThemeEditor))
+    for path in sorted((app.store.shared / "nova_themes").glob("*.yaml")):
+        text = path.read_text(encoding="utf-8")
+        editor.buffer.set_text(text)
+        editor.load()
+        require(editor.text() == text and not editor.problem(), f"{path.name}: {editor.problem()}")
+    text = (app.store.shared / "nova_themes/light.yaml").read_text(encoding="utf-8")
+    editor.buffer.set_text(text)
+    editor.load()
+    controls = {key: widget for key, (_, widget) in editor.controls.items()}
+    controls["layout/mode"].set_selected(3)
+    controls["layout/candidate_direction"].set_selected(1)
+    controls["layout/item_gap"].set_value(8)
+    controls["layout/edge"].set_value(14)
+    controls["style/chip_border"].set_value(1.5)
+    controls["style/highlight"].set_selected(2)
+    controls["colors/card_border"].set_text("oops")
+    require(editor.problem(), "Malformed color accepted")
+    controls["colors/card_border"].set_text("#ABCDEF")
+    require(not editor.problem(), f"Editor generated invalid YAML: {editor.problem()}")
+    editor.set_current_page(editor.get_n_pages() - 1)
+    editor.buffer.set_text(editor.text().replace("item_gap: 8", "item_gap: 7"))
+    editor.set_current_page(0)
+    require(controls["layout/item_gap"].get_value_as_int() == 7, "YAML edits did not update controls")
+    dialog.response(Gtk.ResponseType.ACCEPT)
+    finish_tasks(app)
+    config = app.store.read()
+    saved = Path(config["theme_path"]).read_text(encoding="utf-8")
+    found = dict(fields(saved, editor.aliases))
+    require(config["theme"] == "custom" and "shape:" in saved and "# 四周留白" in saved,
+            "Legacy theme or comments lost during editing")
+    for key, value in {"layout/mode": "input_box", "layout/candidate_direction": "horizontal",
+                       "layout/item_gap": "7", "layout/edge": "14", "style/chip_border": "1.5",
+                       "style/highlight": "border", "colors/card_border": "#ABCDEF"}.items():
+        require(found[key][1] == value, f"Incorrect theme value for {key}")
+    print("Built-in themes, live controls, v1 aliases, color validation and YAML round trip passed.")
+
+
 def verify_phrases(app, directory):
     from gi.repository import Gtk
     import phrases
@@ -278,6 +342,7 @@ def verify_migration(app, market):
 def main():
     data = Path(os.environ["FCITX_DATA_HOME"])
     installed = load_settings(data / "nova-tools")
+    from gi.repository import Gtk
     app = installed.Settings()
     app.set_flags(Gio.ApplicationFlags.NON_UNIQUE)
     app.register()
@@ -319,16 +384,8 @@ def main():
         require(not plugin.path.exists(), "Removed plugin files are still installed")
 
     app.redraw()
-    app.stack.set_visible_child_name("look")
-    app.theme_editor()
-    from gi.repository import Gtk
-    dialogs = [win for win in Gtk.Window.get_toplevels() if isinstance(win, Gtk.Dialog)]
-    require(len(dialogs) == 1, "The custom theme editor did not open")
-    dialogs[0].response(Gtk.ResponseType.ACCEPT)
-    finish_tasks(app)
-    config = store.read()
-    require(config["theme"] == "custom" and Path(config["theme_path"]).is_file(),
-            "The custom theme was not saved")
+    verify_engines(app)
+    verify_theme_editor(app)
 
     app.stack.set_visible_child_name("options")
     require(app.stack.get_visible_child_name() == "options", "Could not open the options page")

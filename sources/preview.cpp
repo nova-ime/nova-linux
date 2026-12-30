@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
                                 .alts = choices, .alt_count = 3, .page = "", .flags = ""},
                                {.from = 6, .to = 11, .word = {"输入"}, .page = "", .flags = ""},
                                {.from = 11, .to = 13, .word = {"法"}, .page = "", .flags = ""}};
-    const NovaUIContent sample{.preedit = "星语输入法", .blocks = blocks, .block_count = 3,
+    const NovaUIContent sample{.preedit = "", .blocks = blocks, .block_count = 3,
                                .letters = "xingyushurufa", .cursor = 6};
     nova::ClassicPanel panel;
     const auto [width, height] = panel.update(sample, context.get(), false, argv[1]);

@@ -55,6 +55,13 @@ fi
 engine="$build/stage/lib/libnova.so"
 schema="$build/nova-data/build/nova.prism.bin"
 panel="$build/stage/lib/libnova-classicui.so"
+for resource in nova_aux/phonoshape.{idx,lex,names} plugins/engine-{classic,phonoshape}/manifest.yaml \
+                nova_themes/theme_spec.json lua/nova_{phonoshape,ps_decode}.lua; do
+    if [[ ! -s "$build/nova-data/$resource" ]]; then
+        printf 'Missing Nova data: %s\n' "$resource" >&2
+        exit 1
+    fi
+done
 if [[ ! -f "$engine" || ! -f "$schema" || ! -x "$build/stage/bin/nova-deploy" ||
       ! -x "$build/stage/bin/nova-voice" || ! -x "$build/stage/bin/nova-voice-engine" ||
       ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
@@ -178,6 +185,7 @@ put "$root/settings/scel2plugin.py" "$tools/scel2plugin.py" 644
 put "$root/settings/novaplugin.py" "$tools/novaplugin.py" 644
 put "$root/settings/market.py" "$tools/market.py" 644
 put "$root/settings/phrases.py" "$tools/phrases.py" 644
+put "$root/settings/theme_editor.py" "$tools/theme_editor.py" 644
 put "$root/settings/nova-settings" "$tools/nova-settings" 755
 for tool in nova-deploy nova-voice nova-voice-engine; do
     ln -sfn -- "$release/bin/$tool" "$runtime/.$tool-link"

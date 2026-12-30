@@ -246,7 +246,7 @@ std::shared_ptr<const NovaUIContent> makeContent(RimeApi &api, RimeSessionId ses
 class Nova final : public InputMethodEngineV2 {
 public:
     explicit Nova(Instance *instance)
-        : instance_(instance), runtime_(sharedData(), userData(), initialAuxBuild()),
+        : instance_(instance), auxBuild_(initialAuxBuild()), runtime_(sharedData(), userData(), auxBuild_),
           api_(runtime_.api()), stateFactory_([this](InputContext &) {
               return new State(api_);
           }),
@@ -387,7 +387,15 @@ public:
             nova_ui_rime_select_candidate(&api_, session, value);
             break;
         case NOVA_ACTION_PIN:
+            // The shared bridge emulates a digit. A pointer click must select
+            // the visible alternative even when typed digits stay in the box.
+            if (inputBox_) {
+                api_.set_property(session, "nova_input_box", "0");
+            }
             nova_ui_rime_pin_alternative(&api_, session, value);
+            if (inputBox_) {
+                api_.set_property(session, "nova_input_box", "1");
+            }
             break;
         case NOVA_ACTION_FOCUS:
         case NOVA_ACTION_CURSOR:
@@ -425,17 +433,25 @@ private:
 
     State &state(InputContext *ic) { return *ic->propertyFor(&stateFactory_); }
 
-    static std::filesystem::path initialAuxBuild() {
-        try {
-            const auto settings = YAML::LoadFile((userData() / "settings.json").string());
-            const auto path = std::filesystem::path(settings["aux_build"].as<std::string>(""));
-            if (path.parent_path() == userData() / "aux-builds" &&
-                std::filesystem::is_regular_file(path / "nova_wx.table.bin")) {
-                return path;
-            }
-        } catch (const YAML::Exception &) {
+    static std::filesystem::path auxBuild(const YAML::Node &settings) {
+        if (!settings.IsMap()) {
+            return {};
+        }
+        const auto path = std::filesystem::path(settings["aux_build"].as<std::string>(""));
+        std::error_code error;
+        if (path.parent_path() == userData() / "aux-builds" &&
+            std::filesystem::is_regular_file(path / "nova_wx.table.bin", error)) {
+            return path;
         }
         return {};
+    }
+
+    static std::filesystem::path initialAuxBuild() {
+        try {
+            return auxBuild(YAML::LoadFile((userData() / "settings.json").string()));
+        } catch (const YAML::Exception &) {
+            return {};
+        }
     }
 
     void refreshSettings() {
@@ -460,6 +476,33 @@ private:
             voiceEnabled_ = !error && setting("voice_enabled", "") == "true" && !setting("voice_dir", "").empty();
             voiceCtrl_ = setting("voice_hotkey", "") == "right_ctrl";
             fonts_.refresh(setting("font_set", ""));
+            inputBox_ = false;
+            if (const auto path = themePath(); !path.empty()) {
+                std::unique_ptr<NovaUITheme, decltype(&nova_ui_theme_free)> theme(
+                    nova_ui_theme_load(path.c_str()), nova_ui_theme_free);
+                inputBox_ = theme && std::string_view(nova_ui_theme_get(theme.get(), "layout/mode")) == "input_box";
+            }
+            // 2.0 reads the selected codes.tsv directly. Only the classic
+            // decoder needs librime's process-wide prebuilt directory changed.
+            phonoshape_ = setting("engine", settings_.IsMap() ? "engine-classic" : "engine-phonoshape")
+                          == "engine-phonoshape";
+            if (!phonoshape_) {
+                const auto next = auxBuild(settings_);
+                if (next != auxBuild_) {
+                    instance_->inputContextManager().foreach([this](InputContext *ic) {
+                        auto &current = state(ic);
+                        if (current.session) {
+                            clear(ic);
+                            current.session = 0;
+                            current.layout.clear();
+                            current.settingsRevision = 0;
+                        }
+                        return true;
+                    });
+                    runtime_.restart(next);
+                    auxBuild_ = next;
+                }
+            }
             ++settingsRevision_;
         } catch (const YAML::Exception &exception) {
             FCITX_WARN() << "Nova settings: " << exception.what();
@@ -497,6 +540,7 @@ private:
             return 0;
         }
 
+        refreshSettings();
         auto &current = state(ic);
         if (!current.session) {
             const auto session = api_.create_session();
@@ -511,7 +555,6 @@ private:
             current.session = session;
         }
         const auto session = current.session;
-        refreshSettings();
         const auto layout = quanpin ? setting("layout", "quanpin") : "zrm";
         if (current.settingsRevision != settingsRevision_ || current.layout != layout) {
             if (!current.layout.empty()) {
@@ -520,15 +563,25 @@ private:
             api_.set_option(session, "flypy", False);
             api_.set_option(session, "mspy", False);
             api_.set_option(session, "sogou", False);
-            const bool stockZrm = layout == "zrm" && (!quanpin || property("nova_layout_override").empty());
-            api_.set_option(session, "zrm", stockZrm);
-            api_.set_property(session, "nova_layout_override", layout == "zrm" && !stockZrm ? "1" : "");
-            api_.set_option(session, "quanpin", layout == "quanpin");
+            const auto type = quanpin ? property("nova_layout_type") : std::string{};
+            const bool ps = phonoshape_ && type != "table";
+            const bool overrideZrm = quanpin && layout == "zrm" && !property("nova_layout_override").empty();
+            const auto dir = quanpin ? property("nova_layout_dir") : std::string{};
+            api_.set_option(session, "zrm", !ps && layout == "zrm" && !overrideZrm);
+            api_.set_property(session, "nova_layout_override", !ps && overrideZrm ? "1" : "");
+            api_.set_option(session, "quanpin", !ps && layout == "quanpin");
             api_.set_property(session, "nova_layout", layout.c_str());
-            api_.set_property(session, "nova_layout_type",
-                              (quanpin ? property("nova_layout_type") : std::string{}).c_str());
-            api_.set_property(session, "nova_layout_dir",
-                              (quanpin ? property("nova_layout_dir") : std::string{}).c_str());
+            api_.set_property(session, "nova_layout_type", ps ? "phonoshape" : type.c_str());
+            api_.set_property(session, "nova_layout_dir", ps ? "" : dir.c_str());
+            const bool lower = layout != "quanpin" && setting("ps_aux_mode", "explicit") == "lower";
+            api_.set_property(session, "nova_ps_sp", ps ? layout.c_str() : "");
+            api_.set_property(session, "nova_ps_sp_dir", ps ? dir.c_str() : "");
+            api_.set_property(session, "nova_ps_aux", ps ? setting("aux", "aux-zrm").c_str() : "");
+            api_.set_property(session, "nova_ps_aux_dir", ps ? property("nova_ps_aux_dir").c_str() : "");
+            api_.set_property(session, "nova_ps_aux_mode", ps ? (lower ? "lower" : "explicit") : "");
+            api_.set_property(session, "nova_ps_lead", ps && !lower ? setting("ps_lead", "").c_str() : "");
+            api_.set_property(session, "nova_input_box", inputBox_ ? "1" : "0");
+            api_.set_property(session, "nova_candidate_count", setting("candidate_count", "8").c_str());
             // An empty model property makes nova-lm fall back to the bundled Nova-1.
             for (const auto *name : {"nova_dicts", "nova_keymap_dirs", "nova_phrases_dirs",
                                      "nova_algebra_dirs", "nova_punct_dirs", "nova_hooks",
@@ -547,8 +600,8 @@ private:
             api_.set_property(session, "nova_lm_input_style", setting("input_style", "").c_str());
             api_.set_property(session, "nova_lm_auto_fix", setting("auto_fix_chars", "").c_str());
             if (current.settingsRevision != settingsRevision_) {
-                for (const auto *name : {"full_shape", "ascii_punct", "english"}) {
-                    api_.set_option(session, name, options(name).value_or(std::string_view(name) == "english"));
+                for (const auto *name : {"full_shape", "ascii_punct", "english", "jianpin", "typo_correct"}) {
+                    api_.set_option(session, name, options(name).value_or(false));
                 }
             }
             current.layout = layout;
@@ -825,10 +878,13 @@ private:
     FontSupport fonts_;
     bool fontNoticeDone_ = false;
     bool settingsLoaded_ = false;
+    bool phonoshape_ = false;
+    bool inputBox_ = false;
     bool voiceEnabled_ = false;
     bool voiceCtrl_ = false;
     std::filesystem::file_time_type settingsTime_ = std::filesystem::file_time_type::min();
     std::size_t settingsRevision_ = 1;
+    std::filesystem::path auxBuild_;
     RimeRuntime runtime_;
     RimeApi &api_;
     FactoryFor<State> stateFactory_;

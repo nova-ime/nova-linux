@@ -41,6 +41,41 @@ printf '# User configuration\n' > "$FCITX_DATA_HOME/addon/classicui.conf"
 "$temp/source/package/install.sh" --standard-panel
 standard=$(readlink -- "$FCITX_DATA_HOME/nova-data")
 test -s "$standard/build/nova.prism.bin"
+python3 -IB - "$FCITX_DATA_HOME" "$temp" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+data, temp = map(Path, sys.argv[1:])
+sys.path.insert(0, str(data / "nova-tools"))
+from store import Store
+
+fresh = Store(data).read()
+assert fresh["engine"] == "engine-phonoshape" and fresh["candidate_count"] == 8
+assert fresh["aux"] == "aux-zrm" and fresh["properties"]["nova_ps_aux_dir"]
+assert not any(fresh.get("options", {}).get(k) for k in ("english", "jianpin", "typo_correct"))
+old = temp / "previous"
+old.mkdir()
+(old / "nova.schema.yaml").touch()
+store = Store(temp / "unconfigured", shared=data / "nova-data")
+store.upgrade(old)
+assert store.read()["engine"] == "engine-classic"
+store.settings.write_text(json.dumps({"options": {"english": True}}))
+store.upgrade(old)
+assert store.read()["options"]["english"] and store.read()["engine"] == "engine-classic"
+store.change_plugin("engine-phonoshape", True)
+store.upgrade(old)
+assert store.read()["options"]["english"] and store.read()["engine"] == "engine-phonoshape"
+PYTHON
+index="$temp/relocated/.build/nova-data/nova_aux/phonoshape.idx"
+mv "$index" "$temp/saved.idx"
+if "$temp/relocated/package/install.sh" --standard-panel > "$temp/missing.log" 2>&1; then
+    echo 'Installed an incomplete phonoshape engine.' >&2
+    exit 1
+fi
+grep -Fq 'phonoshape.idx' "$temp/missing.log"
+test "$(readlink -- "$FCITX_DATA_HOME/nova-data")" = "$standard"
+mv "$temp/saved.idx" "$index"
 test -x "$FCITX_DATA_HOME/nova-tools/nova-settings"
 test -x "$FCITX_DATA_HOME/nova-tools/nova-deploy"
 test -x "$FCITX_DATA_HOME/nova-tools/nova-voice"
@@ -163,6 +198,7 @@ base = user / "plugins/aux-local"
 assert settings["aux"] == "aux-local" and settings["enabled"]["aux-local"]
 assert settings["imported"]["aux-local"] != fingerprint
 assert settings["options"] == {"english": False} and "overview" not in settings
+assert settings["engine"] == "engine-classic"
 migrated = base / settings["imported"]["aux-local"] / "codes.tsv"
 assert migrated.read_bytes() == (base / fingerprint / "aux.tsv").read_bytes()
 wubi = user / "plugins/wubi86" / settings["imported"]["wubi86"]
