@@ -2,8 +2,8 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 tag=${1:-}
-if [[ $# != 2 || ! "$tag" =~ ^v[0-9]+(\.[0-9]+){2,3}(-(beta|rc)\.[1-9][0-9]*)?$ || $(uname -m) != x86_64 ]]; then
-    printf 'Usage: %s vX.Y.Z[.W][-beta.N|-rc.N] OUTPUT_DIRECTORY (x86_64)\n' "$0" >&2
+if [[ $# != 2 || ! "$tag" =~ ^v[0-9]+(\.[0-9]+){2,3}(-(beta|rc)\.[1-9][0-9]*)?(-niri\.[1-9][0-9]*)?$ || $(uname -m) != x86_64 ]]; then
+    printf 'Usage: %s vX.Y.Z[.W][-beta.N|-rc.N][-niri.N] OUTPUT_DIRECTORY (x86_64)\n' "$0" >&2
     exit 2
 fi
 
@@ -17,11 +17,21 @@ version=rolling
 mode=--nova-panel
 
 build="$root/.build"
+panel="$build/stage"
+niri=0
+if [[ "$tag" == *-niri.* ]]; then
+    niri=1
+    panel="$build/niri/stage"
+    if [[ ! -s "$panel/lib/libnova-waylandim.so" || ! -s "$panel/waylandim.conf" ]]; then
+        echo 'Run NOVA_NIRI=1 scripts/build.sh --nova-panel first.' >&2
+        exit 1
+    fi
+fi
 if [[ ! -x "$build/stage/bin/nova-deploy" || ! -s "$build/stage/lib/libnova.so" || ! -s "$build/nova-data/build/nova.prism.bin" ||
       ! -s "$build/nova-data/nova_lm/gpt2.gguf" || ! -x "$build/stage/bin/nova-voice" ||
       ! -x "$build/stage/bin/nova-voice-engine" || ! -s "$build/stage/lib/private/libonnxruntime.so.1" ||
       ( "$mode" == --nova-panel &&
-        ( ! -s "$build/stage/lib/libnova-classicui.so" || ! -x "$build/stage/bin/nova-preview" || ! -s "$build/stage/classicui.conf" ) ) ]]; then
+        ( ! -s "$panel/lib/libnova-classicui.so" || ! -x "$build/stage/bin/nova-preview" || ! -s "$panel/classicui.conf" ) ) ]]; then
     printf 'Build the release payload first with scripts/build.sh %s\n' "$mode" >&2
     exit 1
 fi
@@ -40,10 +50,22 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 exec "$root/package/install.sh" "$@"
 INSTALLER
+if (( niri )); then
+    install -m755 "$root/package/"{nova-niri,install-niri.sh} "$bundle/package/"
+    sed -i 's|/package/install.sh|/package/install-niri.sh|' "$bundle/install.sh"
+    install -m755 "$panel/lib/libnova-waylandim.so" "$bundle/.build/stage/lib/"
+    install -m644 "$panel/waylandim.conf" "$bundle/.build/stage/"
+    install -m644 "$root/docs/niri.md" "$bundle/docs/"
+    install -m644 "$root/package/README.md" "$bundle/docs/arch-package.md"
+fi
 chmod +x "$bundle/install.sh"
 printf '%s %s %s\n' "$target" "$version" "$mode" >"$bundle/package/target"
 printf '%s\n' "$tag" >"$bundle/VERSION"
-install -m644 "$root/package/README.md" "$bundle/README.md"
+if (( niri )); then
+    install -m644 "$root/docs/niri.md" "$bundle/README.md"
+else
+    install -m644 "$root/package/README.md" "$bundle/README.md"
+fi
 install -m644 "$root/"{LICENSE.txt,CHANGELOG.md} "$bundle/"
 install -m644 "$root/docs/"{compatibility,usage}.md "$bundle/docs/"
 install -m644 "$root/plugins/README.md" "$bundle/docs/plugins.md"
@@ -60,11 +82,11 @@ if [[ -f "$build/stage/lib/private/libleveldb.so.1" ]]; then
 fi
 if [[ "$mode" == --nova-panel ]]; then
     install -m755 "$build/stage/bin/nova-preview" "$bundle/.build/stage/bin/"
-    install -m755 "$build/stage/lib/libnova-classicui.so" "$bundle/.build/stage/lib/"
-    install -m644 "$build/stage/classicui.conf" "$bundle/.build/stage/"
+    install -m755 "$panel/lib/libnova-classicui.so" "$bundle/.build/stage/lib/"
+    install -m644 "$panel/classicui.conf" "$bundle/.build/stage/"
     install -m644 "$root/.deps/fcitx5/LICENSES/LGPL-2.1-or-later.txt" "$bundle/licenses/fcitx5.txt"
 fi
-if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
+if [[ "$niri" == 0 && -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
     install -Dm755 "$build/stage/lib/nova-lm/libnova-vulkan.so" "$bundle/.build/stage/lib/nova-lm/libnova-vulkan.so"
 fi
 cp -R -- "$build/nova-data" "$bundle/.build/"

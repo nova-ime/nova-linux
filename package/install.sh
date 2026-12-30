@@ -5,6 +5,20 @@ build="$root/.build"
 data_dir=${FCITX_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/fcitx5}
 runtime="$data_dir/nova-runtime"
 default_mode=--nova-panel
+niri=0
+if [[ -f "$root/package/nova-niri" && -f "$root/package/target" ]]; then
+    if [[ ${NOVA_NIRI_PRIVATE:-} != 1 || "$data_dir" != "${XDG_DATA_HOME:-}/fcitx5" ||
+          "${XDG_DATA_HOME:-}" != */nova-niri/share ]]; then
+        echo '请使用 Niri 包顶层的 install.sh 安装。' >&2
+        exit 2
+    fi
+    niri=1
+    if [[ -e "$data_dir/addon/waylandim.conf" ]] &&
+       ! grep -Fxq '# Managed by nova-niri' "$data_dir/addon/waylandim.conf"; then
+        echo "已保留自定义配置 $data_dir/addon/waylandim.conf，停止安装。" >&2
+        exit 1
+    fi
+fi
 if [[ -f "$root/package/target" ]]; then
     read -r target version default_mode <"$root/package/target"
     . /etc/os-release
@@ -55,6 +69,10 @@ if [[ -f "$root/package/target" ]]; then
     if [[ "$mode" == --nova-panel ]]; then
         modules+=("$panel" "$build/stage/bin/nova-preview")
     fi
+    if (( niri )); then
+        test -s "$build/stage/waylandim.conf"
+        modules+=("$build/stage/lib/libnova-waylandim.so")
+    fi
     for module in "${modules[@]}"; do
         if ! dependencies=$(LD_LIBRARY_PATH="$build/stage/lib/private${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
                 ldd -r "$module" 2>&1) ||
@@ -94,6 +112,9 @@ fi
 if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
     inputs+=(stage/lib/nova-lm/libnova-vulkan.so)
 fi
+if (( niri )); then
+    inputs+=(stage/lib/libnova-waylandim.so stage/waylandim.conf)
+fi
 release_id=$(
     cd -- "$build"
     {
@@ -119,6 +140,9 @@ if [[ ! -d "$release" ]]; then
     fi
     if [[ -f "$build/stage/lib/nova-lm/libnova-vulkan.so" ]]; then
         install -Dm755 -- "$build/stage/lib/nova-lm/libnova-vulkan.so" "$pending/lib/nova-lm/libnova-vulkan.so"
+    fi
+    if (( niri )); then
+        install -m755 "$build/stage/lib/libnova-waylandim.so" "$pending/lib/"
     fi
     mv -T -- "$pending" "$release"
 fi
@@ -206,5 +230,20 @@ if [[ "$mode" == --nova-panel ]]; then
 elif [[ -f "$data_dir/addon/classicui.conf" ]] &&
      grep -Fxq '# Managed by nova-linux' "$data_dir/addon/classicui.conf"; then
     rm -- "$data_dir/addon/classicui.conf"
+fi
+if (( niri )); then
+    temporary=$(mktemp -- "$data_dir/addon/waylandim.conf.XXXXXX")
+    {
+        echo '# Managed by nova-niri'
+        while IFS= read -r line; do
+            if [[ "$line" == Library=* ]]; then
+                printf 'Library=%s\n' "$release/lib/libnova-waylandim"
+            else
+                printf '%s\n' "$line"
+            fi
+        done < "$build/stage/waylandim.conf"
+    } >"$temporary"
+    chmod 644 "$temporary"
+    mv -fT -- "$temporary" "$data_dir/addon/waylandim.conf"
 fi
 printf 'Installed Nova in %s (%s)\n' "$data_dir" "$mode"

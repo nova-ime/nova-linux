@@ -1,5 +1,12 @@
 # 更新记录
 
+## v1.0.6.3-beta.14-niri.1（Arch x86_64 独立预览版）
+
+- 适配 Niri 的 Wayland 文本输入。处理浏览器切换普通框与密码框时的重复激活，提前发送首次键盘接管请求。
+- 在 xwayland-satellite 下，按窗口尺寸与缩放补偿有标题栏窗口的候选位置。
+- 使用独立的 Fcitx 配置、插件和数据目录，增加 Niri 专用设置入口及启动器。安装时不会重启当前桌面的输入法。
+- 提供断网的嵌套 Niri 测试，覆盖安装、启动、Qt、GTK、浏览器和 XWayland。实测范围和已知限制见 [#5](https://github.com/nova-ime/nova-linux/issues/5)。
+
 ## [v1.0.6.3-beta.14](https://github.com/nova-ime/nova-linux/releases/tag/v1.0.6.3-beta.14)（预发布）
 
 - 同步两端的整句纠错、双拼中英混输、逐字改词、按应用学习和个人词条屏蔽。密码管理器中关闭学习。

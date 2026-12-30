@@ -2,6 +2,8 @@
 
 # Nova 星语 Linux 移植目录
 
+本分支提供 **Arch Linux x86_64 的 Niri 专用包** `v1.0.6.3-beta.14-niri.1`。安装、设置和回退请看 [Niri 说明](docs/niri.md)，测试记录见 [#5](https://github.com/nova-ime/nova-linux/issues/5)。下方普通版的安装命令和下载索引保持原样。
+
 各发行版由各自的维护者提供安装包。下载地址、SHA-256 和对应的星语版本登记在 [ports.json](ports.json)。
 
 | 发行版 | 维护者 | 状态 |

@@ -1,0 +1,123 @@
+#!/usr/bin/python3 -I
+"""Start the private Fcitx installation exclusively on the current Niri seat."""
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import time
+
+base = Path(__file__).resolve().parent
+data = base / "share/fcitx5"
+config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "nova-niri/fcitx5"
+action = sys.argv[1] if len(sys.argv) > 1 else "--start"
+if action not in {"--start", "--autostart", "--restart", "--settings", "--status"}:
+    sys.exit("nova-niri [--start|--restart|--settings|--status]")
+
+
+def stop(message):
+    if action == "--autostart":
+        sys.exit(0)
+    sys.exit(message)
+
+
+def call(*args):
+    try:
+        return subprocess.run(
+            ["busctl", "--user", "--timeout=3s", "call", *args],
+            text=True, capture_output=True, timeout=5, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        stop("无法检查当前 D-Bus 会话，已保留原输入法。")
+
+
+def bus(method, name="org.fcitx.Fcitx5"):
+    return call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                method, "s", name).split()[-1].strip('"')
+
+
+def owner():
+    if bus("NameHasOwner") == "false":
+        return None
+    connection = bus("GetNameOwner")
+    pid = int(bus("GetConnectionUnixProcessID", connection))
+    # Never replace the host IME when previewing Niri inside another desktop.
+    process = Path("/proc") / str(pid)
+    try:
+        if process.stat().st_uid != os.getuid() or (process / "exe").resolve().name != "fcitx5":
+            stop("已有其他输入法服务，已跳过。")
+        wanted = {b"NIRI_SOCKET", b"WAYLAND_DISPLAY", b"XDG_RUNTIME_DIR",
+                  b"FCITX_DATA_HOME", b"XDG_CURRENT_DESKTOP"}
+        values = {}
+        for entry in (process / "environ").read_bytes().split(b"\0"):
+            key, _, value = entry.partition(b"=")
+            if key in wanted:
+                values[key] = value
+    except OSError:
+        stop("无法确认已有 Fcitx 进程所属的桌面，已跳过。")
+    for key in (b"NIRI_SOCKET", b"WAYLAND_DISPLAY", b"XDG_RUNTIME_DIR", b"XDG_CURRENT_DESKTOP"):
+        if values.get(key) != os.environb.get(key):
+            stop("Fcitx 正在另一个桌面或显示器上运行，已跳过。")
+    return pid, values.get(b"FCITX_DATA_HOME") == os.fsencode(data), connection
+
+
+if ("niri" not in os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+        or os.environ.get("XDG_SESSION_TYPE") != "wayland"
+        or os.environ.get("HIKARI_NIRI_PREVIEW") == "1"
+        or not os.environ.get("WAYLAND_DISPLAY")
+        or not os.environ.get("XDG_RUNTIME_DIR")
+        or not (Path(os.environ["XDG_RUNTIME_DIR"]) / os.environ["WAYLAND_DISPLAY"]).is_socket()
+        or not Path(os.environ.get("NIRI_SOCKET", "")).is_socket()):
+    stop("请在独立登录的 Niri Wayland 会话中启动。")
+if os.environ["WAYLAND_DISPLAY"].endswith("-restricted") or os.environ.get("WAYLAND_SOCKET"):
+    stop("当前 Wayland 连接不适合启动输入法，请从 Niri 的常规桌面终端运行。")
+
+# Keep the settings application's XDG font links and the Fcitx profile in
+# the same private prefix used by the installer.
+env = dict(os.environ, FCITX_DATA_HOME=str(data), FCITX_CONFIG_HOME=str(config),
+           XDG_DATA_HOME=str(base / "share"), NOVA_NIRI_INSTANCE="1")
+if action == "--settings":
+    settings = str(data / "nova-tools/nova-settings")
+    os.execve(settings, [settings, *sys.argv[2:]], env)
+
+# A desktop may have its own XDG autostart entry for Fcitx. Give it time to
+# claim its bus name, then replace only the verified same-session instance.
+if action == "--autostart":
+    time.sleep(1)
+current = owner()
+if action == "--status":
+    if not current or not current[1]:
+        sys.exit("尚未启动 Niri 版 Nova。")
+    print("Nova Niri", (base / "VERSION").read_text().strip(), "· Fcitx PID", current[0])
+    sys.exit(0)
+if current and current[1] and action != "--restart":
+    sys.exit(0)
+
+if current:
+    # Address only the verified connection. A blanket fcitx5 -r could
+    # evict another login that acquired the well-known name in the meantime.
+    # Wait for the old Wayland seat to be released before opening a new one.
+    try:
+        handle = os.pidfd_open(current[0])
+    except OSError:
+        stop("无法确认已有 Fcitx 进程，已跳过。")
+    try:
+        if owner() != current:
+            stop("输入法服务已改变，已跳过。")
+        call(current[2], "/controller", "org.fcitx.Fcitx.Controller1", "Exit")
+        poll = select.poll()
+        poll.register(handle, select.POLLIN)
+        if not poll.poll(5000) or owner():
+            stop("已有其他 Fcitx 实例，请稍后再试。")
+    finally:
+        os.close(handle)
+args = ["fcitx5", "-d" if action == "--restart" else "-D", "--ui=classicui"]
+if action == "--restart":
+    subprocess.run(args, env=env, check=True)
+    for _ in range(60):
+        current = owner()
+        if current and current[1]:
+            print("已启动 Nova Niri · Fcitx PID", current[0])
+            sys.exit(0)
+        time.sleep(0.05)
+    sys.exit("未检测到 Nova Niri，请用 --start 查看启动日志。")
+os.execvpe("fcitx5", args, env)
