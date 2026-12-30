@@ -25,11 +25,12 @@ from pathlib import Path
 
 ID_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
 FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct", "font", "voice")
+TYPES = ("shuangpin", "aux", "table", "dict", "theme", "keymap", "phrase", "hook", "algebra", "model", "punct", "font", "voice", "phonoshape", "engine")
 REQUIRED = ("id", "type", "name", "version", "author", "license", "files")
 NEEDS = {
     "shuangpin": "keys.tsv",
     "aux": "codes.tsv",
+    "phonoshape": "phonoshape.tsv",
     "table": "table.tsv",
     "dict": "words.tsv",
     "theme": "theme.yaml",
@@ -40,6 +41,7 @@ NEEDS = {
     "model": "model.gguf",
     "punct": "symbols.yaml",
     "voice": "model.int8.onnx",
+    "engine": "engine.tsv",
 }
 COMMON_MANIFEST_KEYS = {
     "id", "type", "name", "version", "author", "license", "files",
@@ -48,6 +50,7 @@ COMMON_MANIFEST_KEYS = {
 TYPE_MANIFEST_KEYS = {
     "shuangpin": {"semicolon", "keymap", "unreachable"},
     "aux": {"label"},
+    "phonoshape": set(),
     "table": {"max_code_len", "alphabet", "delimiter"},
     "dict": {"lang"},
     "theme": {"appearance"},
@@ -59,8 +62,9 @@ TYPE_MANIFEST_KEYS = {
     "punct": set(),
     "font": {"families"},
     "voice": set(),
+    "engine": set(),
 }
-ALLOWED_CAPABILITIES = {"candidate_annotation", "clear_composition", "override_empty_tree", "navigation", "capture_keys", "toggle_mode", "transform_text"}
+ALLOWED_CAPABILITIES = {"candidate_annotation", "candidate_column", "clear_composition", "override_empty_tree", "navigation", "capture_keys", "toggle_mode", "transform_text"}
 ALLOWED_HOOK_POINTS = {
     "key", "translate", "filter", "commit", "idle",
     "on_key", "on_translate", "on_filter", "on_commit", "on_idle",
@@ -80,11 +84,12 @@ THEME_SECTION_KEYS = {
         "card_radius", "chip_radius", "chip_padding", "connector", "branch",
         "divider", "syllable_separator", "selected_char", "preview_alt",
         "candidate_container", "highlight", "label_format",
+        "chip_border", "chip_fill", "card_border",
     },
     "colors": {
         "blue", "purple", "orange", "green", "chip_text", "focus", "focus_text",
         "alt_fill", "alt_hover", "card", "text", "dim", "share", "branch",
-        "preedit", "divider", "connector",
+        "preedit", "divider", "connector", "chip_border", "card_border",
     },
 }
 THEME_MAX_BYTES = 65536
@@ -102,6 +107,12 @@ SKIN_SIDES = {"left", "right", "top", "bottom"}
 SKIN_MODES = {"start", "center", "end", "repeat", "space-between", "stretch"}
 SKIN_SIDE_MODES = {"start", "center", "end"}
 SKIN_AVOIDS = {"none", "left", "right", "top", "bottom"}
+SKIN_COMPONENT_SLOTS = (
+    "preedit_skin", "candidates_skin", "chip_skin",
+    "chip_blue_skin", "chip_purple_skin", "chip_orange_skin", "chip_green_skin", "chip_focus_skin",
+)
+SKIN_COMPONENT_SLOT_SET = set(SKIN_COMPONENT_SLOTS)
+SKIN_SLOT_KEYS = {"image", "slice", "padding", "opacity"}
 KEYMAP_NO_MOD_KEYS = {
     "left", "right", "up", "down",
     "home", "end",
@@ -194,7 +205,7 @@ def scalar(s):
 
 
 def split_flow_items(s):
-    items, buf, quote = [], [], None
+    items, buf, quote, depth = [], [], None, 0
     for c in s:
         if quote:
             if c == quote:
@@ -203,7 +214,14 @@ def split_flow_items(s):
         elif c in "\"'":
             quote = c
             buf.append(c)
-        elif c == ",":
+        elif c in "[{":
+            depth += 1
+            buf.append(c)
+        elif c in "]}":
+            if depth > 0:
+                depth -= 1
+            buf.append(c)
+        elif c == "," and depth == 0:
             items.append("".join(buf))
             buf = []
         else:
@@ -628,9 +646,11 @@ def check_skin(data, files, errors):
     in_decorations = False
     seen = set()
     has_version = False
+    skin_version = 1
     frame_name = ""
     slice_vals = None
     raw_decorations = []
+    raw_slots = {}
     too_many_decos = False
     bad_deco_fmt = False
     for line in lines:
@@ -664,10 +684,12 @@ def check_skin(data, files, errors):
             continue
         seen.add(canonical)
         if key == "version":
-            if parse_skin_int(val, 1, 1) is None:
-                errors.append("skin.yaml 的 version 必须为 1")
+            vnum = parse_skin_int(val, 1, 2)
+            if vnum is None:
+                errors.append("skin.yaml 的 version 必须为 1 或 2")
             else:
                 has_version = True
+                skin_version = vnum
         elif key == "wrap":
             sv = scalar(val)
             if sv not in ("panel", "main_row"):
@@ -703,19 +725,58 @@ def check_skin(data, files, errors):
                 in_decorations = True
             elif val != "[]":
                 errors.append("skin.yaml 的 decorations 格式不对")
+        elif key in SKIN_COMPONENT_SLOT_SET:
+            raw_slots[key] = val
         else:
             errors.append(f"skin.yaml 含有未知字段：{key}")
 
     if not has_version:
         errors.append("skin.yaml 缺少 version")
-    if not frame_name:
-        errors.append("skin.yaml 缺少 frame")
-    if slice_vals is None:
-        errors.append("skin.yaml 缺少 slice")
+    has_frame = bool(frame_name)
+    has_slice = slice_vals is not None
+    if skin_version == 1:
+        if raw_slots:
+            errors.append("skin.yaml 的部件皮肤槽位需要 version: 2")
+        if not has_frame:
+            errors.append("skin.yaml 缺少 frame")
+        if not has_slice:
+            errors.append("skin.yaml 缺少 slice")
+    else:
+        if has_frame != has_slice:
+            errors.append("skin.yaml 的 frame 与 slice 必须同时指定")
+        if not has_frame and not raw_slots:
+            errors.append("skin.yaml 的 version 2 至少需要 frame 或一个部件皮肤槽位")
 
     deco_dims = []
     missing_reported = set()
     deco_dim_err = False
+    slot_slices = []
+    if skin_version == 2:
+        for slot in sorted(raw_slots):
+            m = parse_skin_inline_map(raw_slots[slot])
+            if m is None:
+                errors.append(f"skin.yaml 的 {slot} 格式不对")
+                continue
+            for sk in sorted(m):
+                if sk not in SKIN_SLOT_KEYS:
+                    errors.append(f"skin.yaml 的 {slot} 含有未知字段：{sk}")
+            img = m.get("image", "")
+            if not is_png_name(img):
+                errors.append(f"skin.yaml 的 {slot} 缺少合法 PNG 图片")
+            else:
+                referenced.add(img)
+                if img not in files and img not in missing_reported:
+                    errors.append(f"skin.yaml 引用的图片不在插件里：{img}")
+                    missing_reported.add(img)
+            sv = parse_skin_insets(m["slice"], SKIN_MAX_EDGE) if "slice" in m else None
+            if sv is None:
+                errors.append(f"skin.yaml 的 {slot} 的 slice 应为 4 个 0 到 2048 的整数")
+            if "padding" in m and parse_skin_insets(m["padding"], 256) is None:
+                errors.append(f"skin.yaml 的 {slot} 的 padding 应为 4 个 0 到 256 的整数")
+            if "opacity" in m and parse_skin_int(m["opacity"], 0, 100) is None:
+                errors.append(f"skin.yaml 的 {slot} 的 opacity 应为 0 到 100 的整数")
+            if is_png_name(img) and sv is not None:
+                slot_slices.append((slot, img, sv))
     for raw_item in raw_decorations:
         m = parse_skin_inline_map(raw_item)
         if m is None:
@@ -794,6 +855,11 @@ def check_skin(data, files, errors):
         fw, fh = png_sizes[frame_name]
         if slice_vals[0] + slice_vals[2] >= fw or slice_vals[1] + slice_vals[3] >= fh:
             errors.append("skin.yaml 的 slice 超出框体图片尺寸")
+    for slot, img, sv in slot_slices:
+        if img in png_sizes:
+            sw, sh = png_sizes[img]
+            if sv[0] + sv[2] >= sw or sv[1] + sv[3] >= sh:
+                errors.append(f"skin.yaml 的 {slot} 的 slice 超出图片尺寸")
 
     for img, dw in deco_dims:
         if img not in png_sizes:
@@ -1403,6 +1469,17 @@ def check(files, manifest_text, syllables=None, base=None, folder_name=None):
         check_shuangpin(m, files[need], syllables, errors, warnings)
     elif ptype == "aux":
         check_aux(files[need], base, errors, warnings)
+    elif ptype == "phonoshape":
+        if (pid != "smart-phonoshape" or "settings" in m or set(files) - {need, "README.md"}
+                or files[need] != b"sp\tzrm\tflypy\tmspy\tsogou\naux\tzrm\tflypy\tmoqi\ndefault\tzrm\tzrm\n"):
+            errors.append("智能音形声明不符合 V1 规范")
+    elif ptype == "engine":
+        expected = {
+            "engine-phonoshape": b"engine\tphonoshape\n",
+            "engine-classic": b"engine\tclassic\n",
+        }.get(pid)
+        if expected is None or "settings" in m or set(files) - {need, "README.md"} or files[need] != expected:
+            errors.append("输入引擎声明不符合 V1 规范")
     elif ptype == "table":
         check_table(m, files[need], errors, warnings)
     elif ptype == "dict":

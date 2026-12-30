@@ -1,0 +1,10 @@
+id: engine-classic
+type: engine
+name: 输入法引擎 1.0
+version: 1.0.0
+author: Nova
+license: GPL-3.0
+description: 经典整句拼音引擎，兼容全部扩展钩子与本地编译辅助码词库
+files:
+  README.md: 6e2426af6d96f89430f82bef93627296bee74032cb41fa2fba2e23901c0420fe
+  engine.tsv: a57c0c7158c24fd101150d34cae8b17c6fe3738dd701d79142e307f02800032f

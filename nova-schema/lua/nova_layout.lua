@@ -116,6 +116,7 @@ end
 
 function M.resolve(ctx)
     if not ctx then return result("zrm", "shuangpin", false) end
+    if ctx:get_property("nova_layout_type") == "phonoshape" then return result("phonoshape", "phonoshape", false) end
     if ctx:get_property("nova_layout_type") == "table" then return result("table", "table", false) end
     if ctx:get_option("quanpin") then return result("quanpin", "quanpin", true) end
     local gen = ctx:get_property("nova_plugins_gen") or ""

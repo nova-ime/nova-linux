@@ -57,9 +57,9 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT, nullptr, false, false, 8},
 
     // L1: 布局
-    {{"layout/mode", "布局", "候选形态", "segmented 分词词块 / classic 传统列表（v2 预留）", NOVA_THEME_CHOICE, 0, 0, 0,
-      "segmented,classic"},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+    {{"layout/mode", "布局", "候选形态", "segmented 分词词块 / classic 传统整句行 / horizontal 横轴单行 / input_box 输入框",
+      NOVA_THEME_CHOICE, 0, 0, 0, "segmented,classic,horizontal,input_box"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
     {{"layout/backdrop", "布局", "底板范围", "auto 仅列表有底板 / panel 整窗底板 / main_row 仅主词块行底板",
       NOVA_THEME_CHOICE, 0, 0, 0, "auto,panel,main_row"},
      NOVA_COLOR_COUNT, nullptr, false, false, 0},
@@ -77,11 +77,11 @@ const Field kFields[] = {
      NOVA_COLOR_COUNT, "shape/row_height", false, false, 0},
     {{"layout/chip_height", "布局", "词块高度", "词块高是字号的几倍", NOVA_THEME_NUMBER, 1.1, 2.5, 0.05, nullptr},
      NOVA_COLOR_COUNT, "shape/chip_height", false, false, 0},
-    {{"layout/item_gap", "布局", "候选项间距", "v1.5 预留", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
-    {{"layout/candidate_direction", "布局", "备选排列方向", "v2 预留：vertical 竖排 / horizontal 横排",
+    {{"layout/item_gap", "布局", "候选项间距", "候选/备选项之间的间距（逻辑像素）", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"layout/candidate_direction", "布局", "备选排列方向", "vertical 竖排 / horizontal 横排",
       NOVA_THEME_CHOICE, 0, 0, 0, "vertical,horizontal"},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
 
     // L2: 样式
     {{"style/card_radius", "样式", "底板圆角", "底板的圆角", NOVA_THEME_NUMBER, 0, 24, 1, nullptr},
@@ -105,18 +105,27 @@ const Field kFields[] = {
     {{"style/selected_char", "样式", "单字选中", "invert 反色（焦点底字对调） / underline 下划线", NOVA_THEME_CHOICE, 0,
       0, 0, "invert,underline"},
      NOVA_COLOR_COUNT, "shape/selected_char", false, false, 0},
-    {{"style/preview_alt", "样式", "预测候选列", "自动挂出的预测列样式：dashed 虚线框 / solid 无虚线",
-      NOVA_THEME_CHOICE, 0, 0, 0, "dashed,solid"},
+    {{"style/preview_alt", "样式", "预测候选列", "自动挂出的候选列样式：solid 实底（默认） / dashed 虚线框",
+      NOVA_THEME_CHOICE, 0, 0, 0, "solid,dashed"},
      NOVA_COLOR_COUNT, "shape/preview_alt", false, false, 0},
-    {{"style/candidate_container", "样式", "候选列容器", "v1.5 预留：pills 独立胶囊 / card 连续卡片", NOVA_THEME_CHOICE,
+    {{"style/candidate_container", "样式", "候选列容器", "pills 独立胶囊 / card 连续卡片", NOVA_THEME_CHOICE,
       0, 0, 0, "pills,card"},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
-    {{"style/highlight", "样式", "候选高亮样式", "v1.5 预留：fill / indicator / border / text", NOVA_THEME_CHOICE, 0, 0,
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/highlight", "样式", "候选高亮样式", "fill 实底 / indicator 指示条 / border 边框 / text 仅字色", NOVA_THEME_CHOICE, 0, 0,
       0, "fill,indicator,border,text"},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
-    {{"style/label_format", "样式", "序号格式", "v1.5 预留：plain / dot / none", NOVA_THEME_CHOICE, 0, 0, 0,
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/label_format", "样式", "序号格式", "plain（1 词） / dot（1. 词） / none 隐藏", NOVA_THEME_CHOICE, 0, 0, 0,
       "plain,dot,none"},
-     NOVA_COLOR_COUNT, nullptr, false, true, 0},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/chip_border", "样式", "词块描边", "词块外框描边线宽（逻辑像素，0 为无描边）", NOVA_THEME_NUMBER, 0, 4, 0.5,
+      nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/chip_fill", "样式", "词块填充", "solid 实底 / none 无底色 / tint 低透明底色", NOVA_THEME_CHOICE, 0, 0, 0,
+      "solid,none,tint"},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
+    {{"style/card_border", "样式", "底板描边", "底板外框描边线宽（逻辑像素，0 为无描边）", NOVA_THEME_NUMBER, 0, 4, 0.5,
+      nullptr},
+     NOVA_COLOR_COUNT, nullptr, false, false, 0},
 
     // L0: 颜色
     {{"colors/blue", "颜色", "普通词块", "", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
@@ -153,6 +162,10 @@ const Field kFields[] = {
      NOVA_COLOR_DIVIDER, nullptr, true, false, 0},
     {{"colors/connector", "颜色", "词块连接线", "可选；留空跟随右侧词块语义色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
      NOVA_COLOR_CONNECTOR, nullptr, true, false, 0},
+    {{"colors/chip_border", "颜色", "词块描边色", "可选；留空跟随该词块自身语义色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_CHIP_BORDER, nullptr, true, false, 0},
+    {{"colors/card_border", "颜色", "底板描边色", "可选；留空回退分支线色", NOVA_THEME_COLOR, 0, 0, 0, nullptr},
+     NOVA_COLOR_CARD_BORDER, nullptr, true, false, 0},
 };
 
 // 两种词块颜色在 CIE Lab 里的距离小于这个值，就算「太像」。
@@ -282,12 +295,14 @@ struct NovaUITheme {
   std::map<std::string, double> number;     // NUMBER（规范键）
   double colors[NOVA_COLOR_COUNT][4];
   std::array<bool, NOVA_COLOR_COUNT> color_set{};
+  bool item_gap_explicit = false;
   std::string problems, dumped, checked;
 
   NovaUITheme() {
     for (int i = 0; i < NOVA_COLOR_COUNT; i++) {
       nova_ui_default_color(static_cast<NovaUIColor>(i), colors[i]);
-      color_set[i] = (i != NOVA_COLOR_PREEDIT && i != NOVA_COLOR_DIVIDER && i != NOVA_COLOR_CONNECTOR);
+      color_set[i] = (i != NOVA_COLOR_PREEDIT && i != NOVA_COLOR_DIVIDER && i != NOVA_COLOR_CONNECTOR &&
+                      i != NOVA_COLOR_CHIP_BORDER && i != NOVA_COLOR_CARD_BORDER);
     }
     text["name"] = "深色";
     text["author"] = "nova-ime";
@@ -317,10 +332,13 @@ struct NovaUITheme {
     text["style/divider"] = "none";
     text["style/syllable_separator"] = "space";
     text["style/selected_char"] = "underline";
-    text["style/preview_alt"] = "dashed";
+    text["style/preview_alt"] = "solid";
     text["style/candidate_container"] = "pills";
     text["style/highlight"] = "fill";
     text["style/label_format"] = "plain";
+    number["style/chip_border"] = 0;
+    text["style/chip_fill"] = "solid";
+    number["style/card_border"] = 0;
   }
 
   // 返回 false 时不改。
@@ -343,6 +361,7 @@ struct NovaUITheme {
         double clamped = std::clamp(v, field.f.min, field.f.max);
         if (field.nonzero_min > 0 && clamped > 0 && clamped < field.nonzero_min) clamped = field.nonzero_min;
         number[field.f.key] = clamped;
+        if (std::strcmp(field.f.key, "layout/item_gap") == 0) item_gap_explicit = true;
         return true;
       }
       case NOVA_THEME_COLOR: {
@@ -531,7 +550,8 @@ void nova_ui_theme_color(const NovaUITheme* theme, NovaUIColor color, double rgb
       std::copy(theme->colors[NOVA_COLOR_PRIMARY], theme->colors[NOVA_COLOR_PRIMARY] + 4, rgba);
       return;
     }
-    if (color == NOVA_COLOR_DIVIDER || color == NOVA_COLOR_CONNECTOR) {
+    if (color == NOVA_COLOR_DIVIDER || color == NOVA_COLOR_CONNECTOR || color == NOVA_COLOR_CHIP_BORDER ||
+        color == NOVA_COLOR_CARD_BORDER) {
       std::copy(theme->colors[NOVA_COLOR_BRANCH], theme->colors[NOVA_COLOR_BRANCH] + 4, rgba);
       return;
     }
@@ -553,7 +573,7 @@ void nova_ui_theme_style(const NovaUITheme* theme, NovaUIStyle* style) {
   style->selected_char_style =
       theme->text.at("style/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
   style->preview_alt_style =
-      theme->text.at("style/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
+      theme->text.at("style/preview_alt") == "dashed" ? NOVA_PREVIEW_ALT_DASHED : NOVA_PREVIEW_ALT_SOLID;
   // 0 表示默认值，主题里写 0 的圆角要真的是 0。
   if (style->card_radius == 0) style->card_radius = 1e-9;
   if (style->chip_radius == 0) style->chip_radius = 1e-9;
@@ -567,33 +587,67 @@ const char* nova_ui_theme_check(NovaUITheme* theme) {
       if (field.f.kind == NOVA_THEME_COLOR && field.color == color) return field.f.label;
     return "";
   };
-  auto contrast = [&](NovaUIColor fore, NovaUIColor back, double minimum) {
-    const double a = Luminance(theme->colors[fore]), b = Luminance(theme->colors[back]);
+  auto lab_dist = [](const double c1[4], const double c2[4]) {
+    double a[3], b[3];
+    Lab(c1, a);
+    Lab(c2, b);
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+  };
+  auto contrast_raw = [&](const double fore[4], const double back[4], const std::string& fore_label,
+                          const std::string& back_label, double minimum) {
+    const double a = Luminance(fore), b = Luminance(back);
     const double ratio = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
     if (ratio + 1e-9 < minimum) {
       char buffer[64];
       std::snprintf(buffer, sizeof buffer, "%.1f", ratio);
-      out += "「" + label(back) + "」上的「" + label(fore) + "」对比度只有 " + buffer + "，低于 " +
+      out += "「" + back_label + "」上的「" + fore_label + "」对比度只有 " + buffer + "，低于 " +
              FormatNumber(minimum) + "，可能看不清\n";
     }
   };
-  for (NovaUIColor chip : {NOVA_COLOR_BLUE, NOVA_COLOR_PURPLE, NOVA_COLOR_ORANGE, NOVA_COLOR_GREEN})
-    contrast(NOVA_COLOR_CHIP_TEXT, chip, 3);
-  contrast(NOVA_COLOR_FOCUS_TEXT, NOVA_COLOR_FOCUS, 4.5);
+  auto contrast = [&](NovaUIColor fore, NovaUIColor back, double minimum) {
+    contrast_raw(theme->colors[fore], theme->colors[back], label(fore), label(back), minimum);
+  };
+
+  const std::string& chip_fill = theme->text.at("style/chip_fill");
+  const double chip_border = theme->number.at("style/chip_border");
+  const NovaUIColor tones[] = {NOVA_COLOR_BLUE, NOVA_COLOR_PURPLE, NOVA_COLOR_ORANGE, NOVA_COLOR_GREEN,
+                               NOVA_COLOR_FOCUS};
+
+  if (chip_fill == "solid") {
+    for (NovaUIColor chip : {NOVA_COLOR_BLUE, NOVA_COLOR_PURPLE, NOVA_COLOR_ORANGE, NOVA_COLOR_GREEN})
+      contrast(NOVA_COLOR_CHIP_TEXT, chip, 3);
+    contrast(NOVA_COLOR_FOCUS_TEXT, NOVA_COLOR_FOCUS, 4.5);
+  } else if (chip_fill == "tint") {
+    constexpr double kTintAlpha = 0.22;
+    for (NovaUIColor chip : tones) {
+      double blended[4];
+      for (int k = 0; k < 3; k++) {
+        blended[k] = theme->colors[chip][k] * kTintAlpha + theme->colors[NOVA_COLOR_CARD][k] * (1.0 - kTintAlpha);
+      }
+      blended[3] = 1.0;
+      contrast_raw(theme->colors[NOVA_COLOR_PRIMARY], blended, label(NOVA_COLOR_PRIMARY), label(chip) + "浅底", 3.0);
+      if (lab_dist(theme->colors[chip], theme->colors[NOVA_COLOR_CARD]) < kToneDistance) {
+        out += "「" + label(chip) + "」和「" + label(NOVA_COLOR_CARD) + "」颜色太像，低透明填充下状态不容易分清\n";
+      }
+    }
+  } else {  // chip_fill == "none"
+    if (chip_border > 0 && theme->color_set[NOVA_COLOR_CHIP_BORDER]) {
+      out += "无底色词块（chip_fill: none）同时指定了固定描边色（colors/chip_border），普通/改过/拿不准/已选/焦点五种状态无法仅靠描边区分\n";
+    }
+    for (NovaUIColor chip : tones) {
+      if (lab_dist(theme->colors[chip], theme->colors[NOVA_COLOR_CARD]) < kToneDistance) {
+        out += "「" + label(chip) + "」和「" + label(NOVA_COLOR_CARD) + "」颜色太像，无底色词块下状态不容易分清\n";
+      }
+    }
+  }
+
   contrast(NOVA_COLOR_PRIMARY, NOVA_COLOR_ALT_FILL, 4.5);
   contrast(NOVA_COLOR_PRIMARY, NOVA_COLOR_CARD, 4.5);
   contrast(NOVA_COLOR_DIM, NOVA_COLOR_ALT_FILL, 3);
   // 词块的颜色本身就是提示：两种颜色太像就分不清是哪一种。
-  const NovaUIColor tones[] = {NOVA_COLOR_BLUE, NOVA_COLOR_PURPLE, NOVA_COLOR_ORANGE, NOVA_COLOR_GREEN,
-                               NOVA_COLOR_FOCUS};
   for (int i = 0; i < 5; i++) {
     for (int j = i + 1; j < 5; j++) {
-      double a[3], b[3];
-      Lab(theme->colors[tones[i]], a);
-      Lab(theme->colors[tones[j]], b);
-      const double distance = std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) +
-                                        (a[2] - b[2]) * (a[2] - b[2]));
-      if (distance < kToneDistance)
+      if (lab_dist(theme->colors[tones[i]], theme->colors[tones[j]]) < kToneDistance)
         out += "「" + label(tones[i]) + "」和「" + label(tones[j]) + "」颜色太像，打字时不容易分清\n";
     }
   }
@@ -621,11 +675,36 @@ void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out) {
   out->row_height = n.at("layout/row_height");
   out->chip_height = n.at("layout/chip_height");
   out->preedit_gap = n.at("layout/preedit_gap");
+  out->item_gap = n.at("layout/item_gap");
+  out->item_gap_explicit = theme->item_gap_explicit;
+  out->chip_border = n.at("style/chip_border");
+  out->card_border = n.at("style/card_border");
   out->selected_char_style =
       t.at("style/selected_char") == "underline" ? NOVA_SELECTED_CHAR_UNDERLINE : NOVA_SELECTED_CHAR_INVERT;
   out->preview_alt_style =
-      t.at("style/preview_alt") == "solid" ? NOVA_PREVIEW_ALT_SOLID : NOVA_PREVIEW_ALT_DASHED;
-  out->mode = t.at("layout/mode") == "classic" ? NOVA_LAYOUT_CLASSIC : NOVA_LAYOUT_SEGMENTED;
+      t.at("style/preview_alt") == "dashed" ? NOVA_PREVIEW_ALT_DASHED : NOVA_PREVIEW_ALT_SOLID;
+  const std::string& mode = t.at("layout/mode");
+  if (mode == "classic") out->mode = NOVA_LAYOUT_CLASSIC;
+  else if (mode == "horizontal") out->mode = NOVA_LAYOUT_HORIZONTAL;
+  else if (mode == "input_box") out->mode = NOVA_LAYOUT_INPUT_BOX;
+  else out->mode = NOVA_LAYOUT_SEGMENTED;
+  out->candidate_direction =
+      t.at("layout/candidate_direction") == "horizontal" ? NOVA_CAND_DIR_HORIZONTAL : NOVA_CAND_DIR_VERTICAL;
+  out->candidate_container =
+      t.at("style/candidate_container") == "card" ? NOVA_CAND_CONTAINER_CARD : NOVA_CAND_CONTAINER_PILLS;
+  const std::string& hl = t.at("style/highlight");
+  if (hl == "indicator") out->highlight = NOVA_HIGHLIGHT_INDICATOR;
+  else if (hl == "border") out->highlight = NOVA_HIGHLIGHT_BORDER;
+  else if (hl == "text") out->highlight = NOVA_HIGHLIGHT_TEXT;
+  else out->highlight = NOVA_HIGHLIGHT_FILL;
+  const std::string& lf = t.at("style/label_format");
+  if (lf == "dot") out->label_format = NOVA_LABEL_DOT;
+  else if (lf == "none") out->label_format = NOVA_LABEL_NONE;
+  else out->label_format = NOVA_LABEL_PLAIN;
+  const std::string& cf = t.at("style/chip_fill");
+  if (cf == "none") out->chip_fill = NOVA_CHIP_FILL_NONE;
+  else if (cf == "tint") out->chip_fill = NOVA_CHIP_FILL_TINT;
+  else out->chip_fill = NOVA_CHIP_FILL_SOLID;
   const std::string& backdrop = t.at("layout/backdrop");
   if (backdrop == "panel") out->backdrop = NOVA_BACKDROP_PANEL;
   else if (backdrop == "main_row") out->backdrop = NOVA_BACKDROP_MAIN_ROW;
@@ -648,6 +727,8 @@ void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out) {
   else out->syllable_separator = NOVA_SYLLABLE_SPACE;
   out->has_preedit_color = theme->color_set[NOVA_COLOR_PREEDIT];
   out->has_connector_color = theme->color_set[NOVA_COLOR_CONNECTOR];
+  out->has_chip_border_color = theme->color_set[NOVA_COLOR_CHIP_BORDER];
+  out->has_card_border_color = theme->color_set[NOVA_COLOR_CARD_BORDER];
 }
 
 }  // namespace nova

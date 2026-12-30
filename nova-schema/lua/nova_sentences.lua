@@ -29,10 +29,20 @@ local FUZZY_PROB_SCALE = 0.4
 local FUZZY_WORDS_PER_SPAN = 6
 local MAX_FUZZY_VARIANTS = 12  -- 含基础键
 local MAX_FUZZY_SYLLABLES = 3  -- 更长的词段不展开变体，控制每键查询量
-local PARTIAL_OVERVIEW_ALTS = 4  -- 末尾没打完的块先显示几个备选
-local COLUMN_ALTS = 4            -- 没有焦点时候选列最多几个备选（面板不要太高），焦点块每页 MAX_ALTS 个
+local DEFAULT_PAGE_SIZE = 8
 -- 学到的词（nova_learned）排第几位，见 learned_order（偏好分）。
 local LEARNED_STEP = 0.001  -- 排第 2 位起的学到的词比原首选低这么多分（整句解码不选它，但它还在这一段的词里）
+
+local function effective_page_size(ctx)
+    local raw = ctx and ctx:get_property("nova_candidate_count") or ""
+    local n = math.floor(tonumber(raw) or DEFAULT_PAGE_SIZE)
+    if n < 3 then n = 3 elseif n > 9 then n = 9 end
+    local label_start = ctx and ctx:get_property("nova_alt_label_start") or ""
+    if (label_start == "2" or (ctx and hotkeys.number_one_commits and hotkeys.number_one_commits(ctx))) and n > 8 then
+        n = 8
+    end
+    return n
+end
 
 -- 这段编码里有没有辅助码。简拼音节里的通配符是大写字母，但不是辅助码。
 local function has_aux(code)
@@ -698,7 +708,6 @@ end
 --   在末尾时没有焦点。Rime 自己的光标始终在末尾，见 nova_tree_keys。
 
 local MAX_BLOCK_SYLLABLES = 3  -- 词库有「我很喜欢」这样的短语，块太长就没有东西可选
-local MAX_ALTS = 6
 local MAX_SAME_LENGTH_ALTS = 4 -- 给别的长度留位置，切分错了才改得了
 local MAX_LABELS = 9
 -- 换几个上下文窗口（块前后各取几个音节）单独解码，至少这么多个窗口在这块的位置解出别的词，
@@ -1312,7 +1321,8 @@ local function qp_raw_slice(env, from, to)
     return env.qp_raw:sub(r1 + 1, r2)
 end
 
-local function add_quanpin_span_splits(env, tokens, offsets, first, last, result, seen, limit_per_code)
+local function add_quanpin_span_splits(env, tokens, offsets, first, last, result, seen, limit_per_code, max_alts)
+    local cap = max_alts or DEFAULT_PAGE_SIZE
     if last - first + 1 > 4 then return 0 end
     local raw_pieces, codes = {}, {}
     for k = first, last do
@@ -1346,7 +1356,7 @@ local function add_quanpin_span_splits(env, tokens, offsets, first, last, result
         local want_chars = #alt_zrm // 2
         local added = 0
         for _, word in ipairs(raw_words(env, alt_zrm).list) do
-            if added >= limit_per_code or #result >= MAX_ALTS then break end
+            if added >= limit_per_code or #result >= cap then break end
             if word[2] == #alt_zrm and utf8.len(word[1]) == want_chars and not seen[word[1]] then
                 seen[word[1]] = true
                 local rewrite = not whole and (seg_input:sub(1, from) .. alt_zrm .. seg_input:sub(to + 1)) or nil
@@ -1360,17 +1370,18 @@ local function add_quanpin_span_splits(env, tokens, offsets, first, last, result
     return total_added
 end
 
-local function add_quanpin_split_alts(env, tokens, offsets, block, result, seen)
+local function add_quanpin_split_alts(env, tokens, offsets, block, result, seen, max_alts)
     if not env.is_quanpin or block.aux_words then return end
-    add_quanpin_span_splits(env, tokens, offsets, block.first, block.last, result, seen, 2)
+    add_quanpin_span_splits(env, tokens, offsets, block.first, block.last, result, seen, 2, max_alts)
     -- 整串 2–4 音节被误切成分散多块时（如 xinxianquan -> 新|县|权、qiongxiongjie -> 穷|凶|姐），
     -- 在首块也尝试整串重切，让「信息安全」「穷凶极恶」「宫颈癌」「档案馆」直接出现在备选里。
     if block.first == 1 and block.last < #tokens and #tokens <= 4 then
-        add_quanpin_span_splits(env, tokens, offsets, 1, #tokens, result, seen, 2)
+        add_quanpin_span_splits(env, tokens, offsets, 1, #tokens, result, seen, 2, max_alts)
     end
 end
 
-local function alternatives(env, tokens, offsets, block, cursor_syllable, include_dict)
+local function alternatives(env, tokens, offsets, block, cursor_syllable, include_dict, page_size)
+    local max_alts = page_size or DEFAULT_PAGE_SIZE
     local result, seen = {}, { [block.text] = true }
     local char_count = 0
     if cursor_syllable and block.last > block.first then
@@ -1384,7 +1395,7 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable, includ
         local key = table.concat(tokens, "", block.first, last)
         local added = 0
         for _, word in ipairs(by_length[length] or {}) do
-            if added >= limit or #result >= MAX_ALTS then return end
+            if added >= limit or #result >= max_alts then return end
             if not seen[word[1]] and utf8.len(word[1]) == length then
                 seen[word[1]] = true
                 result[#result + 1] = { text = word[1], to = offsets[last] + #tokens[last],
@@ -1396,7 +1407,7 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable, includ
     local length = block.last - block.first + 1
     if env.is_quanpin and not block.aux_words and (length <= 4 or (block.first == 1 and #tokens <= 4)) then
         add(length, 2)
-        add_quanpin_split_alts(env, tokens, offsets, block, result, seen)
+        add_quanpin_split_alts(env, tokens, offsets, block, result, seen, max_alts)
     end
     add(length, MAX_SAME_LENGTH_ALTS)
     if length >= 2 and length <= 4 and not block.aux_words and span_has_alt(env, tokens, block.first, block.last)
@@ -1406,7 +1417,7 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable, includ
         local composed_to = offsets[block.last] + #tokens[block.last]
         local added_composed = 0
         for _, path in ipairs(fuzzy_sentences(env, sub, 4)) do
-            if added_composed >= 2 or #result >= MAX_ALTS then break end
+            if added_composed >= 2 or #result >= max_alts then break end
             if utf8.len(path[1]) == length and not seen[path[1]] then
                 seen[path[1]] = true
                 result[#result + 1] = { text = path[1], to = composed_to }
@@ -1416,27 +1427,27 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable, includ
     end
     for other = length - 1, 1, -1 do add(other, 1) end
     for other = length + 1, MAX_BLOCK_SYLLABLES do add(other, 1) end
-    add(length, MAX_ALTS)
+    add(length, max_alts)
     -- 词库插件备选（1..6 音节同长 + 跨块）：仅在焦点块（include_dict=true）注入，绝不进未聚焦的 pick_overview/listed，
     -- 避免 nova_lm_filter 拿 fallback 词库备选去重排首选（单块非聚焦备选由 nova_lm_filter 之后的 nova_pairs_filter 注入）。
     if include_dict and dicts.has_any() and not block.aux_words then
         local dict_alts = collect_dict_alts(tokens, offsets, block, seen, 2)
         if #dict_alts > 0 then
             local used = 0
-            while used < #dict_alts and #result < MAX_ALTS do
+            while used < #dict_alts and #result < max_alts do
                 used = used + 1
                 seen[dict_alts[used].text] = true
                 result[#result + 1] = dict_alts[used]
             end
             local keep_head = math.max(3, char_count)
-            local avail = math.min(#dict_alts - used, math.max(0, MAX_ALTS - keep_head))
+            local avail = math.min(#dict_alts - used, math.max(0, max_alts - keep_head))
             if avail > 0 then
                 for i = 1, avail do
                     local alt = dict_alts[used + i]
                     seen[alt.text] = true
                     table.insert(result, keep_head + i, alt)
                 end
-                while #result > MAX_ALTS do table.remove(result) end
+                while #result > max_alts do table.remove(result) end
             end
         end
     end
@@ -1444,11 +1455,11 @@ local function alternatives(env, tokens, offsets, block, cursor_syllable, includ
 end
 
 local PAGE_LIMIT = 36  -- 翻页时多字词备选上限（单字翻页走 all_single_chars 不截断）
-local WHOLE_CHAR_RESERVE = MAX_ALTS * 2  -- 块尾整块聚焦翻页时至少给首音节单字留两页空间
 
 -- key 这段编码下长度为 want 的词，按翻译器的顺序，最多 limit 个（want == 1 且 limit 为 nil 时拉全量单字）。
 -- 翻页时用，比 words_from 深。模糊变体的词跨变体按折后 quality 排序后接在精确音后面，同文字去重。
-local function span_words(env, key, want, limit)
+local function span_words(env, key, want, limit, include_dict)
+    local allow_fb_dict = (include_dict ~= false)
     local words, seen = {}, {}
     if want == 1 and not limit then
         for _, text in ipairs(all_single_chars(env, key)) do
@@ -1538,7 +1549,7 @@ local function span_words(env, key, want, limit)
                 local insert_at = protect_top and 2 or 1
                 for i = #boost_extra, 1, -1 do table.insert(words, insert_at, boost_extra[i]) end
             end
-            if #fb_extra > 0 then
+            if allow_fb_dict and #fb_extra > 0 then
                 if want == 1 then
                     -- 单字词库词（如粤语 佢/係/冇/咗/唔/啲）插在常用前 12 字之后，不被 800 个生僻扩展字埋掉。
                     local at = math.min(#words, 12) + 1
@@ -1593,11 +1604,14 @@ local function span_words(env, key, want, limit)
     return words
 end
 
--- 焦点块的全部备选。选中了一个字（Shift+Tab、←/→、点字母）时第一页先列这个字的单字，再列同长度、别的长度的词，
--- 后面接更多的单字和同长度词；选中整块（Tab、点词块、翻候选列）时整词在前，
+-- 焦点块与未聚焦自动展开列的全部备选。选中了一个字（Shift+Tab、←/→、点字母）时第一页先列这个字的单字，再列同长度、别的长度的词，
+-- 后面接更多的单字和同长度词；选中整块（Tab、点词块、翻候选列、自动展开列）时整词在前，
 -- 后面接首字单字（从左到右拆词重选，含当前首字本身），避免翻页后全被尾字或大量同长词占满而改不到前面的字。
-local function all_alternatives(env, tokens, offsets, block, cursor_syllable, whole)
-    local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil, true)
+local function all_alternatives(env, tokens, offsets, block, cursor_syllable, whole, page_size, include_dict)
+    local max_alts = page_size or DEFAULT_PAGE_SIZE
+    local allow_dict = (include_dict ~= false)
+    local whole_char_reserve = math.min(18, max_alts * 2)
+    local result = alternatives(env, tokens, offsets, block, not whole and cursor_syllable or nil, allow_dict, max_alts)
     local base_from = offsets[block.first]
     local seen = {}
     for _, alt in ipairs(result) do seen[alt.text .. ":" .. (alt.from or base_from)] = true end
@@ -1613,13 +1627,31 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         end
     end
     local length = block.last - block.first + 1
+    -- #67：普通整句列表已有「提测」，整块聚焦却只显示「提」。
+    -- 仅在整段恰为一个双音节词时，把已有的同尾字路径同步到首页空位。
+    -- 保留前面首字备选的编号，不改变单字聚焦、非聚焦树或主解码的候选。
+    if whole and length == 2 and #tokens == 2 and #result < max_alts
+        and not block.pinned and not block.aux_words and utf8.len(block.text) == 2
+        and tokens[1]:match("^%l%l$") and tokens[2]:match("^%l%l$")
+        and env.engine.context.input == tokens[1] .. tokens[2] then
+        local tail = char_sub(block.text, 2, 2)
+        for i, path in ipairs(sentences(env, tokens)) do
+            if i > EXTRA then break end
+            local text = path[1]
+            if text ~= block.text and utf8.len(text) == 2 and char_sub(text, 2, 2) == tail
+                and seen[char_sub(text, 1, 1) .. ":" .. base_from] and not seen[text .. ":" .. base_from] then
+                more(block.last, base_from, { text }, max_alts)
+                break
+            end
+        end
+    end
     local function more_chars(k, cap)
         if not (k and length > 1) then return end
         local current = char_sub(block.text, k - block.first + 1, k - block.first + 1)
         local allow_current = k < block.last
         local from, to = offsets[k], offsets[k] + #tokens[k]
         local limit = cap or math.huge
-        local list = cap and span_words(env, tokens[k], 1, cap) or span_words(env, tokens[k], 1)
+        local list = cap and span_words(env, tokens[k], 1, cap, allow_dict) or span_words(env, tokens[k], 1, nil, allow_dict)
         for _, text in ipairs(list) do
             if #result >= limit then break end
             if (allow_current or text ~= current) and text ~= block.text then
@@ -1638,7 +1670,7 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
     end
     local same_limit = nil
     if length > 1 then same_limit = PAGE_LIMIT end
-    local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, same_limit)
+    local same_len = span_words(env, table.concat(tokens, "", block.first, block.last), length, same_limit, allow_dict)
     -- #62：聚焦长词时允许从块内音节起选到块尾，并支持向块左扩 1–2 个音节到块尾。
     -- 仅加到焦点块翻页备选，绝不进入未聚焦解码 / nova_lm，复用已有 from/to 局部固定逻辑。
     if length >= 3 and not block.aux_words and utf8.len(block.text) == length then
@@ -1646,15 +1678,15 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         if first and first > block.first and first < block.last then
             local last_start = whole and block.last - 1 or first
             for k = first, last_start do
-                if #result >= PAGE_LIMIT - WHOLE_CHAR_RESERVE then break end
+                if #result >= PAGE_LIMIT - whole_char_reserve then break end
                 local key = table.concat(tokens, "", k, block.last)
                 if key:match("^[a-z]+$") and #key == (block.last - k + 1) * 2 then
                     local cur_suffix = char_sub(block.text, k - block.first + 1, length)
                     local list = {}
-                    for _, text in ipairs(span_words(env, key, block.last - k + 1, MAX_ALTS)) do
+                    for _, text in ipairs(span_words(env, key, block.last - k + 1, max_alts, allow_dict)) do
                         if text ~= cur_suffix then list[#list + 1] = text end
                     end
-                    more(block.last, offsets[k], list, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
+                    more(block.last, offsets[k], list, PAGE_LIMIT - whole_char_reserve)
                 end
             end
         end
@@ -1662,14 +1694,14 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
     if whole and not block.aux_words and block.first > 1 then
         local left_added = 0
         for k = block.first - 1, math.max(1, block.first - 2), -1 do
-            if left_added >= 2 or #result >= PAGE_LIMIT - WHOLE_CHAR_RESERVE then break end
+            if left_added >= 2 or #result >= PAGE_LIMIT - whole_char_reserve then break end
             local span = block.last - k + 1
             if span <= MAX_BLOCK_SYLLABLES then
                 local key = table.concat(tokens, "", k, block.last)
                 if key:match("^[a-z]+$") and #key == span * 2 then
                     local before_n = #result
-                    more(block.last, offsets[k], span_words(env, key, span, 2 - left_added),
-                         math.min(PAGE_LIMIT - WHOLE_CHAR_RESERVE, #result + (2 - left_added)))
+                    more(block.last, offsets[k], span_words(env, key, span, 2 - left_added, allow_dict),
+                         math.min(PAGE_LIMIT - whole_char_reserve, #result + (2 - left_added)))
                     left_added = left_added + (#result - before_n)
                 end
             end
@@ -1681,11 +1713,11 @@ local function all_alternatives(env, tokens, offsets, block, cursor_syllable, wh
         more_chars(cursor_syllable)
         more(block.last, nil, same_len, #result + PAGE_LIMIT)
     else
-        more(block.last, nil, same_len, PAGE_LIMIT - WHOLE_CHAR_RESERVE)
+        more(block.last, nil, same_len, PAGE_LIMIT - whole_char_reserve)
         more_chars(block.first, PAGE_LIMIT)
         more(block.last, nil, same_len, PAGE_LIMIT)
     end
-    if dicts.has_any() and not block.aux_words and (whole or length == 1) then
+    if allow_dict and dicts.has_any() and not block.aux_words and (whole or length == 1) then
         local extra_seen = {}
         for _, alt in ipairs(result) do
             if (alt.from or base_from) == base_from then extra_seen[alt.text] = true end
@@ -1783,38 +1815,48 @@ end
 -- nova_lm 插件开着时橙块由它定（这里的 uncertain 恒为假），所以给每个没固定的块都把列表放进
 -- block.listed（树里带上、但不标 o），由 nova_lm_filter 挑出挂列的那一块，见 nova_lm.cc。
 -- 双拼简拼（sp_abbrev）末尾单声母不自动弹备选，免得候选框每敲一字一闪一收（需要换字按 Tab/↓）。
-local function pick_overview(env, blocks, tokens, offsets, partial)
+local function pick_overview(env, blocks, tokens, offsets, partial, page_size)
     local context = env.engine and env.engine.context
     local mode = context and context:get_property("nova_overview_mode") or ""
     if mode == "off" then return end
+    local max_alts = page_size or DEFAULT_PAGE_SIZE
     -- 辅助码筛完还剩几个字的块：编号全给它，按词库顺序列出，别的块这时不给备选。
     local aux_labels = 0
     for _, block in ipairs(blocks) do
         if block.aux_words then
             local last = block.last
             local weights = span_weights(env, block.key, last - block.first + 1)
-            local alts = {}
+            local alts, total_aux = {}, 0
+            local cap = math.min(MAX_LABELS - aux_labels, max_alts)
             for _, text in ipairs(block.aux_words) do
-                if aux_labels + #alts >= MAX_LABELS then break end
                 if text ~= block.text then
-                    alts[#alts + 1] = { text = text, to = offsets[last] + #tokens[last], share = share_of(weights, text) }
+                    total_aux = total_aux + 1
+                    if #alts < cap then
+                        alts[#alts + 1] = { text = text, to = offsets[last] + #tokens[last], share = share_of(weights, text) }
+                    end
                 end
             end
-            if #alts > 0 then block.overview = alts end
+            if #alts > 0 then
+                block.overview = alts
+                block.overview_pages = math.max(1, math.ceil(total_aux / max_alts))
+            end
             aux_labels = aux_labels + #alts
         end
     end
     if aux_labels > 0 or mode == "focus_only" then return end
-    local function list_of(block, limit)
-        local alts = alternatives(env, tokens, offsets, block)
-        for i = #alts, limit + 1, -1 do alts[i] = nil end
-        return #alts > 0 and alts or nil
+    local function list_of(block)
+        local all = all_alternatives(env, tokens, offsets, block, nil, true, max_alts, false)
+        if #all == 0 then return nil, 1 end
+        local pages = math.max(1, math.ceil(#all / max_alts))
+        local page_alts = {}
+        for j = 1, math.min(#all, max_alts) do page_alts[j] = all[j] end
+        return page_alts, pages
     end
     -- 单块短词自适应（短词组直选直上屏，继续连打成多块后自动收起回到整句视图）：
-    -- 仅当整串输入为单一非固定、非辅助码块时，直接常显同音备选（和候选列一样最多 COLUMN_ALTS 个）。
+    -- 仅当整串输入为单一非固定、非辅助码块时，直接展开满 page_size 条统一融合列。
     if #blocks == 1 and not partial then
         local block = blocks[1]
-        if not block.pinned then block.overview = list_of(block, COLUMN_ALTS) end
+        if not block.pinned then block.overview, block.overview_pages = list_of(block) end
         return
     end
     -- 1. 全拼整串（2–4 音节）被误切为多块时，若存在合法整串重切实词（如 xinxianquan -> 信息安全、
@@ -1824,9 +1866,10 @@ local function pick_overview(env, blocks, tokens, offsets, partial)
     if env.is_quanpin and #blocks > 1 and #tokens <= 4 and not partial and not blocks[1].pinned then
         local whole_alts, whole_seen = {}, {}
         for _, b in ipairs(blocks) do whole_seen[b.text] = true end
-        if add_quanpin_span_splits(env, tokens, offsets, 1, #tokens, whole_alts, whole_seen, 2) > 0 then
-            for i = #whole_alts, COLUMN_ALTS + 1, -1 do whole_alts[i] = nil end
+        if add_quanpin_span_splits(env, tokens, offsets, 1, #tokens, whole_alts, whole_seen, 2, max_alts) > 0 then
+            for i = #whole_alts, max_alts + 1, -1 do whole_alts[i] = nil end
             blocks[1].overview = whole_alts
+            blocks[1].overview_pages = 1
             placed = true
         end
     end
@@ -1838,7 +1881,7 @@ local function pick_overview(env, blocks, tokens, offsets, partial)
         for i = from, to do
             local block = blocks[i]
             if not block.pinned and (block.uncertain or block.corrected) then
-                block.overview = list_of(block, COLUMN_ALTS)
+                block.overview, block.overview_pages = list_of(block)
                 if block.overview then return true end
             end
         end
@@ -1849,14 +1892,16 @@ local function pick_overview(env, blocks, tokens, offsets, partial)
     if not placed and partial and #blocks > 0 then
         local block = blocks[#blocks]
         if block.last == #tokens and not block.pinned then
-            block.overview = list_of(block, PARTIAL_OVERVIEW_ALTS)
+            block.overview, block.overview_pages = list_of(block)
             placed = block.overview ~= nil
         end
     end
     -- 模型开着时，别的块也带上列表，模型标橙的块可能不是这里挑的那块。
     if env.lm_orange then
         for _, block in ipairs(blocks) do
-            if not block.pinned and not block.overview then block.listed = list_of(block, COLUMN_ALTS) end
+            if not block.pinned and not block.overview then
+                block.listed, block.listed_pages = list_of(block)
+            end
         end
     end
 end
@@ -1895,8 +1940,9 @@ local function display_key(tokens, first, last, partial)
 end
 
 local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_syllable, partial, whole)
+    local page_size = effective_page_size(env.engine and env.engine.context)
     for _, block in ipairs(blocks) do measure_block(env, block, tokens) end
-    pick_overview(env, blocks, tokens, offsets, partial)
+    pick_overview(env, blocks, tokens, offsets, partial, page_size)
     local lines = {}
     for i, block in ipairs(blocks) do
         local flags = block.pinned and "1" or "0"
@@ -1918,38 +1964,43 @@ local function serialize(env, blocks, tokens, offsets, focus, ages, cursor_sylla
                          display_key(tokens, block.first, block.last, partial), field(block.text, block.share) }
         local alts = block.overview or block.listed or {}
         if i == focus then
-            -- 焦点块的备选按页给出，每页 MAX_ALTS 个；页码越界时收到最后一页。
+            -- 焦点块的备选按页给出，每页 page_size 个；页码越界时收到最后一页。
             -- ↓/↑ 换词时（nova_cycle 对得上）显示开始换词时记下的列表，当前用的那项高亮，页码跟着它走。
             local all, current = cycling_list(env)
             if not all then
-                all = all_alternatives(env, tokens, offsets, block, cursor_syllable, whole)
+                all = all_alternatives(env, tokens, offsets, block, cursor_syllable, whole, page_size, true)
                 local saved = {}
                 for _, alt in ipairs(all) do
                     saved[#saved + 1] = string.format("%d:%d:%s\n", alt.from or from, alt.to, alt.text)
                 end
                 env.engine.context:set_property("nova_focus_alts", table.concat(saved))
             end
-            local pages = math.max(1, math.ceil(#all / MAX_ALTS))
+            local pages = math.max(1, math.ceil(#all / page_size))
             local raw_page = page_of(env)
-            local page = current and current > 0 and math.floor((current - 1) / MAX_ALTS) or math.min(raw_page, pages - 1)
+            local page = current and current > 0 and math.floor((current - 1) / page_size) or math.min(raw_page, pages - 1)
             if not (current and current > 0) and raw_page > pages - 1 then
                 local ctx = env.engine.context
                 local cursor = tonumber(ctx:get_property("nova_cursor") or "") or #ctx.input
                 ctx:set_property("nova_alt_page", page .. ":" .. cursor .. ":" .. ctx.input)
             end
             alts = {}
-            for j = page * MAX_ALTS + 1, math.min(#all, (page + 1) * MAX_ALTS) do
+            for j = page * page_size + 1, math.min(#all, (page + 1) * page_size) do
                 local alt = all[j]
                 -- 都带上起点：换词后焦点块可能变了，数字键要按备选自己的范围固定。
                 alts[#alts + 1] = { text = alt.text, share = alt.share, to = alt.to,
                                     from = alt.from or from, code = alt.code }
             end
             if pages > 1 then fields[1] = fields[1] .. "p" .. (page + 1) .. "/" .. pages end
-            if current and current > 0 then fields[1] = fields[1] .. "h" .. ((current - 1) % MAX_ALTS + 1) end
+            if current and current > 0 then fields[1] = fields[1] .. "h" .. ((current - 1) % page_size + 1) end
             -- 选中了多字词里的一个字：k 加第几个字，面板把这个字反色；nova_lm 看到它不往第一页插整词的改法。
             if cursor_syllable and not whole and block.last > block.first
                 and utf8.len(block.text) == block.last - block.first + 1 then
                 fields[1] = fields[1] .. "k" .. (cursor_syllable - block.first + 1)
+            end
+        else
+            local ov_pages = block.overview and block.overview_pages or block.listed_pages or 1
+            if #alts > 0 and ov_pages > 1 then
+                fields[1] = fields[1] .. "p1/" .. ov_pages
             end
         end
         for _, alt in ipairs(alts) do
@@ -2521,7 +2572,7 @@ local function without_overview(tree)
         local fields = {}
         for value in line:gmatch("[^\t]+") do fields[#fields + 1] = value end
         local head, tail = fields[1]:match("^([^a]*)(.*)$")
-        fields[1] = head:gsub("o", "") .. tail
+        fields[1] = head:gsub("o", "") .. tail:gsub("p%d+/%d+", "")
         lines[#lines + 1] = table.concat(fields, "\t", 1, math.min(#fields, 5))
     end
     return table.concat(lines, "\n")
@@ -2568,7 +2619,7 @@ local function func(input, env)
     if (context:get_property("nova_qp_split_codes") or "") ~= "" then
         context:set_property("nova_qp_split_codes", "")
     end
-    if context:get_property("nova_layout_type") == "table" then
+    if context:get_property("nova_layout_type") == "phonoshape" or context:get_property("nova_layout_type") == "table" then
         for cand in input:iter() do yield(cand) end
         return
     end
@@ -2640,6 +2691,7 @@ local function func(input, env)
         -- 自定义短语（nova_phrases）排在第一位时不出树：面板显示普通列表，短语后面是拼音的候选。
         if first and cand.type == "nova_phrase" then tokens = nil end
         if first and env.tree_enabled then
+            context:set_property("nova_alt_label_start", (hotkeys.number_one_commits and hotkeys.number_one_commits(context)) and "2" or "")
             local tree = ""
             -- 首选停在一个不成立的音节前：后面全部当原样字母，前面照常出树。
             local typo
@@ -2703,7 +2755,6 @@ local function func(input, env)
             end
             context:set_property("nova_tree", tree)
             context:set_property("nova_tree_input", tree_input_key(context, seg))
-            context:set_property("nova_alt_label_start", (hotkeys.number_one_commits and hotkeys.number_one_commits(context)) and "2" or "")
         end
         yield(shown)
         -- 固定之后只剩这一条整句，别的候选和固定段无关。
@@ -2751,6 +2802,14 @@ local function fini(env)
     if env.update then env.update:disconnect() end
 end
 
+-- 音形已有独立词块树。只转发的 Lua 过滤器也会挂起协程，持有上游翻译器。
+-- 切换方案后若仍有全拼切分记录，让原入口照常清理一次。
+local function tags_match(seg, env)
+    return not seg:has_tag("nova_ps")
+        or (env.engine.context:get_property("nova_qp_split_codes") or "") ~= ""
+end
+
 -- _syllables / _variants / _words_from / _decode / _build_tree 只给离线测试用。
-return { init = init, func = func, fini = fini, _syllables = syllables, _variants = span_variants_for_key,
+return { init = init, func = func, fini = fini, tags_match = tags_match,
+         _syllables = syllables, _variants = span_variants_for_key,
          _words_from = words_from, _decode = decode, _build_tree = build_tree }

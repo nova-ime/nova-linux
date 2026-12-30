@@ -168,7 +168,7 @@ local function init(env)
         -- 这个键上屏了：紧跟着的退格可以撤销这次上屏学到的东西（见 nova_undo）。要在记单字组词之前。
         undo.committed()
         -- 不学词的地方（前端设了 nova_learn_off=1）：不配对，链也断开。
-        if c:get_property("nova_learn_off") == "1" then
+        if c:get_property("nova_learn_off") == "1" or c:get_property("nova_layout_type") == "phonoshape" then
             chain = nil
             env.committed = true
             return

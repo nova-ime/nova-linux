@@ -100,11 +100,13 @@
         {"color": "blue", "text": "蓝色：有把握"},
         {"color": "green", "text": "绿色：你选过的词，还能再改"}
       ],
-      "example": {"keys": "{keys:jin tian tian qi*o hen hao}", "then": ["1", "{key:space}"], "result": "今天天气很好", "note": "故意把「气」打错一个键，按 1 换成备选"},
+      "example": {"keys": "{keys:jin tian tian qi*j hen hao}", "then": ["1", "{key:space}"], "result": "今天天气很好", "note": "故意把「气」打错一个键，按 1 换成备选"},
+      "quanpinExample": {"keys": "{code:jintaintianqihenhao}", "then": ["{key:space}"], "result": "今天天气很好", "note": "把第一个 tian 打成 tain，看看自动纠错"},
       "tasks": [
         {
           "id": "fix",
-          "text": "打 {keys:jin tian tian qi*o hen hao}——「气」故意打错了一个键（应为 {keys:qi}）。面板里出现橙色，按 1 换成备选「天气很好」（备选排第几就按几），再按 {key:space}，上屏「今天天气很好」。",
+          "text": "打 {keys:jin tian tian qi*j hen hao}——「气」故意打错了一个键（应为 {keys:qi}）。看到橙色的错键后，按「天气很好」旁的数字，再按 {key:space}，上屏「今天天气很好」。",
+          "quanpinText": "打 {code:jintaintianqihenhao}，把第一个 tian 的两个字母按反。首选已是「今天天气很好」时，直接按 {key:space}，不用按数字。若没有自动纠正，按 {key:escape} 清空，重新打 {keys:jin tian tian qi hen hao}。",
           "hint": "按错了没关系：按 {key:escape} 清掉重打。",
           "done": [{"kind": "commit_contains", "text": "今天天气很好"}]
         }

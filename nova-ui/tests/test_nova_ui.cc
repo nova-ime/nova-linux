@@ -446,7 +446,7 @@ static void TestLayoutOverviewAndPage() {
   }
   CHECK(pins == 3);
   int orange = 0;
-  // 两个 o 块；备选格是 ALT_FILL。没有焦点时自动挂出的列，每格内侧有一圈词块颜色的虚线（厚 1 的小矩形）。
+  // 两个 o 块；备选格是 ALT_FILL。默认 style/preview_alt=solid，不再画虚线。
   int cells = 0, dashes = 0;
   for (int i = 0; i < L.v->box_count; i++) {
     const NovaUIBox& b = L.v->boxes[i];
@@ -454,10 +454,27 @@ static void TestLayoutOverviewAndPage() {
     orange += b.color == NOVA_COLOR_ORANGE && !dash;
     dashes += dash;
     cells += b.color == NOVA_COLOR_ALT_FILL;
+  }
+  CHECK(orange == 2 && cells == 3 && dashes == 0);
+  // 橙块和后一块之间的连线用后一块的颜色
+  CHECK(L.v->link_count == 3 && L.v->links[0].color == NOVA_COLOR_ORANGE && L.v->links[2].color == NOVA_COLOR_BLUE);
+
+  // 显式开启 preview_alt_style = NOVA_PREVIEW_ALT_DASHED 时仍兼容绘制内侧词块色虚线。
+  NovaUIStyle dashed_s = {};
+  dashed_s.font_size = 15;
+  dashed_s.preview_alt_style = NOVA_PREVIEW_ALT_DASHED;
+  Laid LD(c, dashed_s, 900, false);
+  int d_orange = 0, d_cells = 0, d_dashes = 0;
+  for (int i = 0; i < LD.v->box_count; i++) {
+    const NovaUIBox& b = LD.v->boxes[i];
+    const bool dash = b.color == NOVA_COLOR_ORANGE && (b.rect.width == 1 || b.rect.height == 1);
+    d_orange += b.color == NOVA_COLOR_ORANGE && !dash;
+    d_dashes += dash;
+    d_cells += b.color == NOVA_COLOR_ALT_FILL;
     if (!dash) continue;
     bool inside = false;  // 虚线都在某个备选格里面，离边至少 2
-    for (int k = 0; k < L.v->hit_count; k++) {
-      const NovaUIHit& h = L.v->hits[k];
+    for (int k = 0; k < LD.v->hit_count; k++) {
+      const NovaUIHit& h = LD.v->hits[k];
       if (h.action != NOVA_ACTION_PIN) continue;
       inside = inside || (b.rect.x >= h.rect.x + 2 && b.rect.y >= h.rect.y + 2 &&
                           b.rect.x + b.rect.width <= h.rect.x + h.rect.width - 2 &&
@@ -465,9 +482,7 @@ static void TestLayoutOverviewAndPage() {
     }
     CHECK(inside);
   }
-  CHECK(orange == 2 && cells == 3 && dashes >= 3 * 8);
-  // 橙块和后一块之间的连线用后一块的颜色
-  CHECK(L.v->link_count == 3 && L.v->links[0].color == NOVA_COLOR_ORANGE && L.v->links[2].color == NOVA_COLOR_BLUE);
+  CHECK(d_orange == 2 && d_cells == 3 && d_dashes >= 3 * 8);
   nova_ui_tree_free(t);
 
   // 备选分页：页码标在最后一个备选右边；h 标出的当前项铺蓝色
@@ -560,7 +575,7 @@ static void TestLayoutSelectedChar() {
     nova_ui_tree_free(t);
   }
   {
-    // shape/preview_alt = solid：预测列不画虚线；默认 dashed 会画虚线。
+    // style/preview_alt 默认 solid（无虚线）；显式设为 dashed 时画虚线。
     std::string tree = Line("0oa0", 0, 4, "vswu", "中午", {"重物"});
     NovaUITree* t = nova_ui_tree_parse(tree.c_str());
     NovaUIContent c = ContentFromTree(t);
@@ -570,13 +585,34 @@ static void TestLayoutSelectedChar() {
         n += laid.v->boxes[i].rect.width == 1 || laid.v->boxes[i].rect.height == 1;
       return n;
     };
-    Laid dashed(c, 15, false, false, 900, false);
-    CHECK(count_dashes(dashed) > 0);
+    Laid solid_default(c, 15, false, false, 900, false);
+    CHECK(count_dashes(solid_default) == 0);
     NovaUIStyle s = {};
     s.font_size = 15;
-    s.preview_alt_style = NOVA_PREVIEW_ALT_SOLID;
-    Laid solid(c, s, 900, false);
-    CHECK(count_dashes(solid) == 0);
+    s.preview_alt_style = NOVA_PREVIEW_ALT_DASHED;
+    Laid dashed(c, s, 900, false);
+    CHECK(count_dashes(dashed) > 0);
+    // V2 主题接口：默认主题无虚线，显式 style/preview_alt: dashed 仍可画虚线。
+    NovaUITheme* th = nova_ui_theme_new();
+    NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+    auto count_dashes_view = [](const NovaUILayoutView* v) {
+      int n = 0;
+      for (int i = 0; i < v->box_count; i++)
+        n += v->boxes[i].rect.width == 1 || v->boxes[i].rect.height == 1;
+      return n;
+    };
+    NovaUILayout* lv_def = nova_ui_layout_create_v2(&c, th, &opt, [](const char* tx, NovaUIFont f, double, void*) {
+      return FakeMeasure(tx, f, nullptr);
+    }, nullptr);
+    CHECK(count_dashes_view(nova_ui_layout_view(lv_def)) == 0);
+    nova_ui_layout_free(lv_def);
+    CHECK(nova_ui_theme_set(th, "style/preview_alt", "dashed"));
+    NovaUILayout* lv_dash = nova_ui_layout_create_v2(&c, th, &opt, [](const char* tx, NovaUIFont f, double, void*) {
+      return FakeMeasure(tx, f, nullptr);
+    }, nullptr);
+    CHECK(count_dashes_view(nova_ui_layout_view(lv_dash)) > 0);
+    nova_ui_layout_free(lv_dash);
+    nova_ui_theme_free(th);
     nova_ui_tree_free(t);
   }
 }
@@ -747,17 +783,17 @@ static void TestTheme() {
   CHECK(!nova_ui_theme_set(t, "appearance", "blue"));
   CHECK(nova_ui_theme_set(t, "appearance", "light"));
   CHECK_STR(nova_ui_theme_get(t, "style/selected_char"), "underline");
-  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "dashed");
+  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "solid");
   CHECK(!nova_ui_theme_set(t, "shape/selected_char", "glow"));
   CHECK(nova_ui_theme_set(t, "shape/selected_char", "invert"));
   CHECK_STR(nova_ui_theme_get(t, "shape/selected_char"), "invert");
   CHECK(!nova_ui_theme_set(t, "shape/preview_alt", "dotted"));
-  CHECK(nova_ui_theme_set(t, "shape/preview_alt", "solid"));
-  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "solid");
+  CHECK(nova_ui_theme_set(t, "shape/preview_alt", "dashed"));
+  CHECK_STR(nova_ui_theme_get(t, "shape/preview_alt"), "dashed");
   NovaUIStyle custom_s = {};
   nova_ui_theme_style(t, &custom_s);
   CHECK(custom_s.selected_char_style == NOVA_SELECTED_CHAR_INVERT);
-  CHECK(custom_s.preview_alt_style == NOVA_PREVIEW_ALT_SOLID);
+  CHECK(custom_s.preview_alt_style == NOVA_PREVIEW_ALT_DASHED);
   CHECK(!nova_ui_theme_set(t, "nope", "1"));
   CHECK(nova_ui_theme_get(t, "nope") == nullptr);
   nova_ui_theme_free(t);
@@ -796,7 +832,7 @@ static void TestTheme() {
   CHECK_NEAR(s.card_radius, 10);
   // 旧主题没写新定语时自动走默认规则，不报错。
   CHECK(s.selected_char_style == NOVA_SELECTED_CHAR_UNDERLINE);
-  CHECK(s.preview_alt_style == NOVA_PREVIEW_ALT_DASHED);
+  CHECK(s.preview_alt_style == NOVA_PREVIEW_ALT_SOLID);
   nova_ui_theme_free(t);
 
   // check：字看不清、两种词块颜色太像。
@@ -928,6 +964,13 @@ static void TestLetterBreaks() {
   CHECK(Breaks("woxyzq", Line("0", 0, 2, "wo", "我") + Line("0t", 2, 6, "xyzq", "xyzq")) == V({2}));
   // 只有一个字母（树是空行）：没有空隙
   CHECK(Breaks("w", "\n").empty());
+  // 智能音形变长音节（小写辅码/全拼）：第 4 列带空格标出真实音节边界（wop he ni -> 3, 5；单块 wop / xiang 不误切）
+  CHECK(Breaks("wophenizlyiqi",
+               Line("0", 0, 7, "wop he ni", "我和你") + Line("0", 7, 13, "zl yi qi", "在一起")) ==
+        V({3, 5, 7, 9, 11}));
+  CHECK(Breaks("woxiang", Line("0", 0, 7, "wo xiang", "我想")) == V({2}));
+  CHECK(Breaks("wop", Line("0", 0, 3, "wop ", "我")).empty());
+  CHECK(Breaks("xiang", Line("0", 0, 5, "xiang ", "想")).empty());
 
   // 排版：字母宽 8，空隙 4。woni 在 2 前面有空隙：n 从 18 + 2*8 + 4 开始
   std::string tree = Line("0", 0, 2, "wo", "我") + Line("0f", 2, 4, "ni", "你");
@@ -1145,14 +1188,30 @@ static void TestThemeV1AndAliases() {
   CHECK(nova_ui_theme_set(t, "style/chip_radius", "3"));
   CHECK_STR(nova_ui_theme_get(t, "shape/chip_radius"), "3");
 
-  // nova_ui_theme_fields 不暴露预留字段（v1.5/v2）和可选空色。
+  // nova_ui_theme_fields 暴露已激活的 v2 字段，不暴露可选空色。
   int fcount = 0;
   const NovaUIThemeField* fields = nova_ui_theme_fields(&fcount);
+  bool saw_mode = false, saw_item_gap = false, saw_cand_dir = false;
+  bool saw_cand_container = false, saw_highlight = false, saw_label_fmt = false;
+  bool saw_chip_border = false, saw_chip_fill = false, saw_card_border = false;
   for (int i = 0; i < fcount; i++) {
-    CHECK(std::string(fields[i].key) != "layout/item_gap");
-    CHECK(std::string(fields[i].key) != "style/candidate_container");
-    CHECK(std::string(fields[i].key) != "colors/preedit");
+    const std::string k = fields[i].key;
+    if (k == "layout/mode") saw_mode = true;
+    if (k == "layout/item_gap") saw_item_gap = true;
+    if (k == "layout/candidate_direction") saw_cand_dir = true;
+    if (k == "style/candidate_container") saw_cand_container = true;
+    if (k == "style/highlight") saw_highlight = true;
+    if (k == "style/label_format") saw_label_fmt = true;
+    if (k == "style/chip_border") saw_chip_border = true;
+    if (k == "style/chip_fill") saw_chip_fill = true;
+    if (k == "style/card_border") saw_card_border = true;
+    CHECK(k != "colors/preedit");
+    CHECK(k != "colors/chip_border");
+    CHECK(k != "colors/card_border");
   }
+  CHECK(saw_mode && saw_item_gap && saw_cand_dir);
+  CHECK(saw_cand_container && saw_highlight && saw_label_fmt);
+  CHECK(saw_chip_border && saw_chip_fill && saw_card_border);
   nova_ui_theme_free(t);
 
   // parse 同时含规范键与旧别名时，规范键优先；含预留字段不报错。
@@ -1438,11 +1497,19 @@ static void TestSkinSpecAndArrange() {
   CHECK_NEAR(plan->frame_rect.width, 240);
   CHECK_NEAR(plan->frame_rect.height, 160);
   // 绘制顺序：1 个 background + 9 个九宫格 + 2 个 foreground = 12 条命令
+  // v1 皮肤向后兼容：包括 foreground 装饰在内全部位于 z_layer = 0（不盖住候选文字）
+  CHECK(nova_skin_spec_version(spec) == 1);
   CHECK(plan->cmd_count == 12);
-  CHECK(plan->cmds[0].image_index == 1 && plan->cmds[0].is_frame_patch == 0);
-  for (int i = 1; i <= 9; i++) CHECK(plan->cmds[i].image_index == 0 && plan->cmds[i].is_frame_patch == 1);
-  CHECK(plan->cmds[10].image_index == 2 && plan->cmds[10].is_frame_patch == 0);
-  CHECK(plan->cmds[11].image_index == 2 && plan->cmds[11].is_frame_patch == 0);
+  CHECK(plan->replaces == NOVA_SKIN_REPLACE_BACKDROP);
+  CHECK(plan->cmds[0].image_index == 1 && plan->cmds[0].is_frame_patch == 0 &&
+        plan->cmds[0].z_layer == NOVA_SKIN_Z_PANEL_BG);
+  for (int i = 1; i <= 9; i++)
+    CHECK(plan->cmds[i].image_index == 0 && plan->cmds[i].is_frame_patch == 1 &&
+          plan->cmds[i].z_layer == NOVA_SKIN_Z_PANEL_BG);
+  CHECK(plan->cmds[10].image_index == 2 && plan->cmds[10].is_frame_patch == 0 &&
+        plan->cmds[10].z_layer == NOVA_SKIN_Z_PANEL_BG);
+  CHECK(plan->cmds[11].image_index == 2 && plan->cmds[11].is_frame_patch == 0 &&
+        plan->cmds[11].z_layer == NOVA_SKIN_Z_PANEL_BG);
   // 外扩边距：left 装饰 x=-12 + (-10) = -22 -> extra.left >= 22；top 装饰 y=-20 + (-12) = -32 -> extra.top >= 32
   CHECK_NEAR(plan->extra.left, 22);
   CHECK_NEAR(plan->extra.top, 32);
@@ -1599,6 +1666,428 @@ void TestAltLabelStart() {
   }
 }
 
+static void TestThemeV2AndBuiltins() {
+  NovaUITheme* t = nova_ui_theme_new();
+  CHECK(!nova_ui_theme_has_color(t, NOVA_COLOR_CHIP_BORDER));
+  CHECK(!nova_ui_theme_has_color(t, NOVA_COLOR_CARD_BORDER));
+  CHECK_STR(nova_ui_theme_get(t, "colors/chip_border"), "");
+  CHECK_STR(nova_ui_theme_get(t, "colors/card_border"), "");
+  CHECK_STR(nova_ui_theme_get(t, "style/chip_border"), "0");
+  CHECK_STR(nova_ui_theme_get(t, "style/chip_fill"), "solid");
+  CHECK_STR(nova_ui_theme_get(t, "style/card_border"), "0");
+
+  // 4 种模式、矢量样式与数值夹紧
+  for (const char* m : {"segmented", "classic", "horizontal", "input_box"}) {
+    CHECK(nova_ui_theme_set(t, "layout/mode", m));
+    CHECK_STR(nova_ui_theme_get(t, "layout/mode"), m);
+  }
+  CHECK(!nova_ui_theme_set(t, "layout/mode", "unknown"));
+  CHECK(nova_ui_theme_set(t, "style/chip_border", "1.5"));
+  CHECK_STR(nova_ui_theme_get(t, "style/chip_border"), "1.5");
+  CHECK(nova_ui_theme_set(t, "style/chip_border", "9"));
+  CHECK_STR(nova_ui_theme_get(t, "style/chip_border"), "4");
+  CHECK(nova_ui_theme_set(t, "style/card_border", "2"));
+  CHECK_STR(nova_ui_theme_get(t, "style/card_border"), "2");
+  CHECK(nova_ui_theme_set(t, "style/chip_fill", "tint"));
+  CHECK_STR(nova_ui_theme_get(t, "style/chip_fill"), "tint");
+  CHECK(nova_ui_theme_set(t, "colors/chip_border", "#aabbcc"));
+  CHECK(nova_ui_theme_has_color(t, NOVA_COLOR_CHIP_BORDER));
+  CHECK(nova_ui_theme_set(t, "colors/card_border", "#334455"));
+  CHECK(nova_ui_theme_has_color(t, NOVA_COLOR_CARD_BORDER));
+
+  // dump -> parse 往返一致
+  const std::string dumped = nova_ui_theme_dump(t);
+  NovaUITheme* back = nova_ui_theme_parse(dumped.c_str());
+  CHECK_STR(nova_ui_theme_problems(back), "");
+  CHECK_STR(nova_ui_theme_dump(back), dumped);
+  nova_ui_theme_free(back);
+
+  // 5 态可辨识校验：chip_fill=none + chip_border>0 + 固定 colors/chip_border 必须报清晰警告
+  CHECK(nova_ui_theme_set(t, "style/chip_fill", "none"));
+  CHECK(nova_ui_theme_set(t, "style/chip_border", "1"));
+  CHECK(nova_ui_theme_set(t, "colors/chip_border", "#888888"));
+  std::string warn = nova_ui_theme_check(t);
+  CHECK(warn.find("colors/chip_border") != std::string::npos);
+
+  // 清空固定描边色后跟随语义色 -> 5 态可辨识，无警告
+  CHECK(nova_ui_theme_set(t, "colors/chip_border", ""));
+  CHECK_STR(nova_ui_theme_check(t), "");
+
+  // chip_fill=none + chip_border=0（下划线模式）且语义色与底板可区分 -> 无警告
+  CHECK(nova_ui_theme_set(t, "style/chip_border", "0"));
+  CHECK_STR(nova_ui_theme_check(t), "");
+
+  // chip_fill=none 且某状态色与 card 底色几乎一致 -> 必须警告
+  CHECK(nova_ui_theme_set(t, "colors/blue", nova_ui_theme_get(t, "colors/card")));
+  warn = nova_ui_theme_check(t);
+  CHECK(warn.find("普通词块") != std::string::npos);
+
+  // chip_fill=tint 且状态色与 card 几乎一致 -> 必须警告
+  CHECK(nova_ui_theme_set(t, "style/chip_fill", "tint"));
+  warn = nova_ui_theme_check(t);
+  CHECK(warn.find("普通词块") != std::string::npos);
+  nova_ui_theme_free(t);
+
+  // 校验全部 10 套内置主题：零解析错误、零可读性警告、模式与预期一致
+  struct BuiltinExpect {
+    const char* file;
+    const char* mode;
+  };
+  const BuiltinExpect builtins[] = {
+      {"themes/dark.yaml", "segmented"},
+      {"themes/light.yaml", "segmented"},
+      {"themes/colorblind.yaml", "segmented"},
+      {"themes/colorblind-light.yaml", "segmented"},
+      {"themes/classic-dark.yaml", "classic"},
+      {"themes/classic-light.yaml", "classic"},
+      {"themes/horizontal-dark.yaml", "horizontal"},
+      {"themes/horizontal-light.yaml", "horizontal"},
+      {"themes/inputbox-dark.yaml", "input_box"},
+      {"themes/inputbox-light.yaml", "input_box"},
+  };
+  for (const auto& item : builtins) {
+    NovaUITheme* bt = nova_ui_theme_load(item.file);
+    CHECK(bt != nullptr);
+    if (!bt) continue;
+    CHECK_STR(nova_ui_theme_problems(bt), "");
+    CHECK_STR(nova_ui_theme_check(bt), "");
+    CHECK_STR(nova_ui_theme_get(bt, "layout/mode"), item.mode);
+    nova_ui_theme_free(bt);
+  }
+}
+
+static void TestLayoutModesAndVectorStyling() {
+  // 构造含 5 种状态的句树：普通蓝 + 改过紫 + 拿不准橙 + 已选绿 + 焦点黄（带 3 项备选、第 2 项当前高亮、分页）
+  std::string tree = Line("0", 0, 2, "wo", "我") + Line("0c", 2, 4, "mf", "们") + Line("0u", 4, 6, "zk", "在") +
+                     Line("1", 6, 8, "xx", "写") +
+                     Line("0fp1/3h2", 8, 12, "dlma", "代码", {"大马", "代吗", "带吗"});
+  NovaUITree* tr = nova_ui_tree_parse(tree.c_str());
+  NovaUIContent c = ContentFromTree(tr);
+  c.letters = "womfzkxxdlma";
+  int br[] = {2, 4, 6, 8, 10};
+  c.letter_breaks = br;
+  c.letter_break_count = 5;
+  c.cursor = 12;
+
+  NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+
+  // 1. Segmented 模式：chip_regions 含全部 5 态、box_roles 完整、candidate_list_rect 有效
+  {
+    NovaUITheme* th = nova_ui_theme_new();
+    NovaUILayout* lay = nova_ui_layout_create_v2(&c, th, &opt, FakeMeasureV2, nullptr);
+    const NovaUILayoutView* v = nova_ui_layout_view(lay);
+    const NovaUIRegions* reg = nova_ui_layout_regions(lay);
+    int chip_n = 0;
+    const NovaUIChipRegion* chips = nova_ui_layout_chips(lay, &chip_n);
+    CHECK(chip_n == 5 && chips != nullptr);
+    if (chip_n == 5) {
+      CHECK(chips[0].tone == NOVA_CHIP_TONE_BLUE && !chips[0].focused && !chips[0].pinned);
+      CHECK(chips[1].tone == NOVA_CHIP_TONE_PURPLE);
+      CHECK(chips[2].tone == NOVA_CHIP_TONE_ORANGE);
+      CHECK(chips[3].tone == NOVA_CHIP_TONE_GREEN && chips[3].pinned);
+      CHECK(chips[4].tone == NOVA_CHIP_TONE_FOCUS && chips[4].focused);
+    }
+    CHECK(v->box_roles != nullptr);
+    CHECK(v->stroke_count == 0 && v->tint_box_count == 0);
+    CHECK(reg->has_candidate_list == 1);
+    CHECK(reg->candidate_list_rect.width > 0 && reg->candidate_list_rect.height > 0);
+    int preedit_bg_cnt = 0, chip_role_cnt = 0, alt_role_cnt = 0;
+    for (int i = 0; i < v->box_count; i++) {
+      if (v->box_roles[i] == NOVA_BOX_ROLE_PREEDIT_BG) preedit_bg_cnt++;
+      if (v->box_roles[i] >= NOVA_BOX_ROLE_CHIP_BLUE && v->box_roles[i] <= NOVA_BOX_ROLE_CHIP_FOCUS) chip_role_cnt++;
+      if (v->box_roles[i] == NOVA_BOX_ROLE_ALT_CELL) alt_role_cnt++;
+    }
+    CHECK(preedit_bg_cnt == 1 && chip_role_cnt == 5 && alt_role_cnt == 2);  // 第 2 项高亮为 fill GENERIC
+    nova_ui_layout_free(lay);
+    nova_ui_theme_free(th);
+  }
+
+  // 2. Classic 模式：vertical + card + indicator + dot + tint + chip_border + card_border
+  {
+    NovaUITheme* th = nova_ui_theme_load("themes/classic-dark.yaml");
+    CHECK(th != nullptr);
+    NovaUILayout* lay = nova_ui_layout_create_v2(&c, th, &opt, FakeMeasureV2, nullptr);
+    const NovaUILayoutView* v = nova_ui_layout_view(lay);
+    const NovaUIRegions* reg = nova_ui_layout_regions(lay);
+    int chip_n = 0;
+    const NovaUIChipRegion* chips = nova_ui_layout_chips(lay, &chip_n);
+    CHECK(v->card == 1 && reg->has_backdrop == 1 && reg->has_preedit == 1 && reg->has_candidate_list == 1);
+    CHECK(reg->has_divider == 1);
+    CHECK(chip_n == 5);
+    CHECK(v->tint_box_count == 5);
+    // 5 个词块描边 + 1 个底板外框描边 = 6
+    CHECK(v->stroke_count == 6);
+    CHECK(v->strokes[5].color == NOVA_COLOR_CARD_BORDER && v->strokes[5].width == 1.0);
+    // card 容器：1 个 CANDIDATE_CARD，0 个 ALT_CELL
+    int cand_cards = 0, alt_cells = 0;
+    for (int i = 0; i < v->box_count; i++) {
+      if (v->box_roles[i] == NOVA_BOX_ROLE_CANDIDATE_CARD) cand_cards++;
+      if (v->box_roles[i] == NOVA_BOX_ROLE_ALT_CELL) alt_cells++;
+    }
+    CHECK(cand_cards == 1 && alt_cells == 0);
+    // 序号格式 dot："1." "2." "3."
+    bool saw_1dot = false, saw_2dot = false;
+    for (int i = 0; i < v->run_count; i++) {
+      if (std::string(v->runs[i].text) == "1.") saw_1dot = true;
+      if (std::string(v->runs[i].text) == "2." && v->runs[i].color == NOVA_COLOR_BLUE) saw_2dot = true;
+    }
+    CHECK(saw_1dot && saw_2dot);
+    // 候选竖排在词块下方，且 3 个 PIN 命中区 y 递增
+    std::vector<NovaUIRect> pins;
+    for (int i = 0; i < v->hit_count; i++) {
+      if (v->hits[i].action == NOVA_ACTION_PIN) pins.push_back(v->hits[i].rect);
+    }
+    CHECK(pins.size() == 3);
+    if (pins.size() == 3) {
+      CHECK(pins[0].y > chips[0].rect.y + chips[0].rect.height);
+      CHECK(pins[1].y > pins[0].y && pins[2].y > pins[1].y);
+    }
+    nova_ui_layout_free(lay);
+    nova_ui_theme_free(th);
+  }
+
+  // 3. Horizontal 模式：chip_fill=none（语义下划线），横排候选（同 y），窄 max_width 安全折行不越界
+  {
+    NovaUITheme* th = nova_ui_theme_load("themes/horizontal-dark.yaml");
+    CHECK(th != nullptr);
+    NovaUILayout* lay = nova_ui_layout_create_v2(&c, th, &opt, FakeMeasureV2, nullptr);
+    const NovaUILayoutView* v = nova_ui_layout_view(lay);
+    const NovaUIRegions* reg = nova_ui_layout_regions(lay);
+    CHECK(v->card == 1 && reg->has_candidate_list == 1);
+    CHECK(v->tint_box_count == 0);
+    // 只有 1 个底板描边（chip_border=0）
+    CHECK(v->stroke_count == 1);
+    std::vector<NovaUIRect> pins;
+    for (int i = 0; i < v->hit_count; i++) {
+      if (v->hits[i].action == NOVA_ACTION_PIN) pins.push_back(v->hits[i].rect);
+    }
+    CHECK(pins.size() == 3);
+    if (pins.size() == 3) {
+      CHECK_NEAR(pins[0].y, pins[1].y);
+      CHECK_NEAR(pins[1].y, pins[2].y);
+      CHECK_NEAR(pins[1].x - (pins[0].x + pins[0].width), 6.0);  // item_gap = 6
+    }
+    nova_ui_layout_free(lay);
+
+    // 窄 max_width 下安全折行不超宽
+    NovaUILayoutOptions narrow = {0, 0, 120, 0, 1.0};
+    lay = nova_ui_layout_create_v2(&c, th, &narrow, FakeMeasureV2, nullptr);
+    v = nova_ui_layout_view(lay);
+    CHECK(v->width <= 120.0);
+    bool wrapped = false;
+    double first_pin_y = -1;
+    for (int i = 0; i < v->hit_count; i++) {
+      if (v->hits[i].action == NOVA_ACTION_PIN) {
+        if (first_pin_y < 0) first_pin_y = v->hits[i].rect.y;
+        else if (v->hits[i].rect.y > first_pin_y) wrapped = true;
+      }
+    }
+    CHECK(wrapped);
+    nova_ui_layout_free(lay);
+
+    // label_format: none + highlight: text
+    nova_ui_theme_set(th, "style/label_format", "none");
+    nova_ui_theme_set(th, "style/highlight", "text");
+    lay = nova_ui_layout_create_v2(&c, th, &opt, FakeMeasureV2, nullptr);
+    v = nova_ui_layout_view(lay);
+    bool saw_1 = false, saw_hl_text = false;
+    for (int i = 0; i < v->run_count; i++) {
+      if (std::string(v->runs[i].text) == "1") saw_1 = true;
+      if (std::string(v->runs[i].text) == "代吗" && v->runs[i].color == NOVA_COLOR_BLUE) saw_hl_text = true;
+    }
+    CHECK(!saw_1 && saw_hl_text);
+    nova_ui_layout_free(lay);
+    nova_ui_theme_free(th);
+  }
+
+  // 4. Input-box 模式：强制 backdrop=panel，顶栏统一展示暂存前文 + 当前分句词块 + 编码行，下方候选栏
+  {
+    NovaUITheme* th = nova_ui_theme_load("themes/inputbox-dark.yaml");
+    CHECK(th != nullptr);
+    // 即使显式设为 backdrop=auto，input_box 也强制 panel 底板
+    nova_ui_theme_set(th, "layout/backdrop", "auto");
+    std::string ib_tree = Line("0f", 0, 4, "dian", "点", {"店", "电"});
+    NovaUITree* itr = nova_ui_tree_parse(ib_tree.c_str());
+    NovaUIContent ic = ContentFromTree(itr);
+    ic.preedit = "今天3";
+    ic.letters = "dian";
+    ic.cursor = 4;
+    NovaUILayout* lay = nova_ui_layout_create_v2(&ic, th, &opt, FakeMeasureV2, nullptr);
+    const NovaUILayoutView* v = nova_ui_layout_view(lay);
+    const NovaUIRegions* reg = nova_ui_layout_regions(lay);
+    int chip_n = 0;
+    const NovaUIChipRegion* chips = nova_ui_layout_chips(lay, &chip_n);
+    CHECK(v->card == 1 && reg->has_backdrop == 1);
+    CHECK_NEAR(reg->backdrop_rect.width, reg->panel_rect.width);
+    CHECK_NEAR(reg->backdrop_rect.height, reg->panel_rect.height);
+    CHECK(reg->has_preedit == 1 && reg->has_candidate_list == 1 && reg->has_divider == 1);
+    // 顶栏暂存前文「今天3」与词块「点」同行顺排，divider 位于顶栏与候选栏之间
+    const NovaUIRun* run_pre = nullptr;
+    const NovaUIRun* run_chip = nullptr;
+    for (int i = 0; i < v->run_count; i++) {
+      if (std::string(v->runs[i].text) == "今天3") run_pre = &v->runs[i];
+      if (std::string(v->runs[i].text) == "点") run_chip = &v->runs[i];
+    }
+    CHECK(run_pre != nullptr && run_chip != nullptr);
+    if (run_pre && run_chip) {
+      CHECK_NEAR(run_pre->baseline, run_chip->baseline);
+      CHECK(run_chip->x > run_pre->x);
+    }
+    CHECK(chip_n == 1 && chips != nullptr);
+    if (chip_n == 1 && chips) CHECK(chips[0].tone == NOVA_CHIP_TONE_FOCUS && chips[0].focused);
+    CHECK(reg->divider_y > reg->preedit_rect.y + reg->preedit_rect.height - 1e-6);
+    CHECK(reg->divider_y < reg->candidate_list_rect.y + 1e-6);
+    nova_ui_layout_free(lay);
+    nova_ui_tree_free(itr);
+
+    // 暂存前文 + 单字母（尚未成块）：两者同时显示
+    NovaUIContent partial = {};
+    partial.preedit = "今天3";
+    partial.sel_location = -1;
+    partial.letters = "d";
+    partial.cursor = 1;
+    lay = nova_ui_layout_create_v2(&partial, th, &opt, FakeMeasureV2, nullptr);
+    v = nova_ui_layout_view(lay);
+    bool saw_pre = false, saw_d = false;
+    for (int i = 0; i < v->run_count; i++) {
+      if (std::string(v->runs[i].text) == "今天3") saw_pre = true;
+      if (std::string(v->runs[i].text) == "d") saw_d = true;
+    }
+    CHECK(saw_pre && saw_d && v->card == 1);
+    nova_ui_layout_free(lay);
+    nova_ui_theme_free(th);
+  }
+
+  nova_ui_tree_free(tr);
+}
+
+static void TestSkinV2() {
+  char err[256] = {};
+
+  // 1. 完整 v2 皮肤：外框 + preedit_skin + candidates_skin + chip_skin + chip_focus_skin + decorations
+  const char* yaml_v2 =
+      "version: 2\n"
+      "wrap: panel\n"
+      "frame: frame.png\n"
+      "slice: [12, 12, 12, 12]\n"
+      "frame_padding: [8, 8, 8, 8]\n"
+      "preedit_skin: { image: pre.png, slice: [6, 4, 6, 4], padding: [4, 2, 4, 2], opacity: 90 }\n"
+      "candidates_skin: { image: cand.png, slice: [8, 8, 8, 8], padding: [6, 4, 6, 4] }\n"
+      "chip_skin: { image: chip.png, slice: [4, 4, 4, 4], opacity: 95 }\n"
+      "chip_focus_skin: { image: focus.png, slice: [4, 4, 4, 4], padding: [2, 2, 2, 2] }\n"
+      "decorations:\n"
+      "  - { image: bg.png, side: bottom, mode: stretch, layer: background }\n"
+      "  - { image: fg.png, side: top, mode: end, width: 24, layer: foreground }\n";
+  NovaSkinSpec* spec = nova_skin_spec_parse(yaml_v2, err, sizeof(err));
+  CHECK(spec != nullptr);
+  if (spec) {
+    CHECK(nova_skin_spec_version(spec) == 2);
+    CHECK(nova_skin_spec_image_count(spec) == 7);
+    CHECK_STR(nova_skin_spec_image_name(spec, 0), "frame.png");
+
+    // 与真实 nova_ui_layout_create_v2 联调
+    std::string tree = Line("0", 0, 2, "wo", "我") + Line("0f", 2, 4, "ni", "你", {"泥", "尼"});
+    NovaUITree* tr = nova_ui_tree_parse(tree.c_str());
+    NovaUIContent c = ContentFromTree(tr);
+    c.letters = "woni";
+    c.cursor = 4;
+    NovaUITheme* th = nova_ui_theme_load("themes/classic-dark.yaml");
+    NovaUILayoutOptions opt = {0, 0, 900, 0, 1.0};
+    NovaUILayout* lay = nova_ui_layout_create_v2(&c, th, &opt, FakeMeasureV2, nullptr);
+    const NovaUIRegions reg = *nova_ui_layout_regions(lay);
+    int chip_n = 0;
+    const NovaUIChipRegion* raw_chips = nova_ui_layout_chips(lay, &chip_n);
+    std::vector<NovaUIChipRegion> chips(raw_chips, raw_chips + chip_n);
+    nova_ui_layout_free(lay);  // 释放 layout 后用按值拷贝的 reg 与 chips 规划皮肤，杜绝悬空指针
+
+    NovaSkinImageSize sizes[] = {{64, 64}, {48, 32}, {48, 48}, {32, 32}, {32, 32}, {64, 16}, {32, 32}};
+    NovaSkinPlanHandle* ph = nova_skin_arrange_v2(spec, sizes, 7, &reg, chips.data(), static_cast<int>(chips.size()));
+    CHECK(ph != nullptr);
+    if (ph) {
+      const NovaSkinPlan* plan = nova_skin_plan_view(ph);
+      // 1 bg deco + 9 frame + 9 preedit + 9 candidates + 9 blue chip + 9 focus chip + 1 fg deco = 47
+      CHECK(plan->cmd_count == 47);
+      // z_layer 严格非降序（0 -> 1 -> 2）
+      for (int i = 1; i < plan->cmd_count; i++) {
+        CHECK(plan->cmds[i].z_layer >= plan->cmds[i - 1].z_layer);
+      }
+      CHECK(plan->cmds[0].z_layer == NOVA_SKIN_Z_PANEL_BG);
+      CHECK(plan->cmds[1].z_layer == NOVA_SKIN_Z_PANEL_BG);
+      CHECK(plan->cmds[10].z_layer == NOVA_SKIN_Z_COMPONENT_BG);
+      CHECK(plan->cmds[plan->cmd_count - 1].z_layer == NOVA_SKIN_Z_PANEL_FG);
+      // focus 词块命中 chip_focus_skin (image 4)，blue 词块兜底命中 chip_skin (image 3)
+      CHECK(plan->cmds[28].image_index == 3);
+      CHECK(plan->cmds[37].image_index == 4);
+      CHECK_NEAR(plan->cmds[10].opacity, 0.9);
+      // replaces 位掩码
+      const unsigned int expected = NOVA_SKIN_REPLACE_BACKDROP | NOVA_SKIN_REPLACE_PREEDIT |
+                                    NOVA_SKIN_REPLACE_CANDIDATES | NOVA_SKIN_REPLACE_CHIP_BLUE |
+                                    NOVA_SKIN_REPLACE_CHIP_FOCUS;
+      CHECK(plan->replaces == expected);
+      nova_skin_plan_free(ph);
+    }
+    nova_ui_theme_free(th);
+    nova_ui_tree_free(tr);
+    nova_skin_spec_free(spec);
+  }
+
+  // 2. 纯部件 v2 皮肤（无外框 frame/slice）：合法，且 replaces 不含 BACKDROP
+  const char* comp_only =
+      "version: 2\n"
+      "preedit_skin: { image: pre.png, slice: [4, 4, 4, 4] }\n"
+      "chip_blue_skin: { image: blue.png, slice: [4, 4, 4, 4], padding: [10, 10, 10, 10] }\n";
+  spec = nova_skin_spec_parse(comp_only, err, sizeof(err));
+  CHECK(spec != nullptr);
+  if (spec) {
+    CHECK(nova_skin_spec_version(spec) == 2);
+    CHECK(nova_skin_spec_image_count(spec) == 2);
+    NovaUIRegions reg{};
+    reg.panel_rect = {0, 0, 120, 80};
+    reg.preedit_rect = {10, 10, 80, 20};
+    reg.has_preedit = 1;
+    NovaUIChipRegion chip = {{4, 36, 40, 24}, NOVA_CHIP_TONE_BLUE, 0, 0};
+    NovaSkinImageSize sz[] = {{32, 32}, {32, 32}};
+    NovaSkinPlanHandle* ph = nova_skin_arrange_v2(spec, sz, 2, &reg, &chip, 1);
+    CHECK(ph != nullptr);
+    if (ph) {
+      const NovaSkinPlan* plan = nova_skin_plan_view(ph);
+      CHECK(plan->cmd_count == 18);
+      CHECK(plan->replaces == (NOVA_SKIN_REPLACE_PREEDIT | NOVA_SKIN_REPLACE_CHIP_BLUE));
+      // blue chip x=4 - padding.left(10) = -6 -> extra.left >= 6
+      CHECK_NEAR(plan->extra.left, 6.0);
+      nova_skin_plan_free(ph);
+    }
+    nova_skin_spec_free(spec);
+  }
+
+  // 3. v2 校验拒绝用例
+  // v1 出现部件槽位 -> 拒绝
+  CHECK(nova_skin_spec_parse("version: 1\nframe: a.png\nslice: [2,2,2,2]\npreedit_skin: {image: b.png, slice: [2,2,2,2]}\n",
+                             err, sizeof(err)) == nullptr);
+  // v2 有 frame 缺 slice -> 拒绝
+  CHECK(nova_skin_spec_parse("version: 2\nframe: a.png\npreedit_skin: {image: b.png, slice: [2,2,2,2]}\n", err,
+                             sizeof(err)) == nullptr);
+  // v2 既无 frame 也无部件槽位 -> 拒绝
+  CHECK(nova_skin_spec_parse("version: 2\nwrap: panel\n", err, sizeof(err)) == nullptr);
+  // v2 部件槽位缺 slice 或含未知字段 -> 拒绝
+  CHECK(nova_skin_spec_parse("version: 2\npreedit_skin: {image: b.png}\n", err, sizeof(err)) == nullptr);
+  CHECK(nova_skin_spec_parse("version: 2\npreedit_skin: {image: b.png, slice: [1,1,1,1], foo: 1}\n", err, sizeof(err)) ==
+        nullptr);
+  // v2 部件切片越界 / 去重总像素超预算 -> arrange 返回 NULL
+  spec = nova_skin_spec_parse("version: 2\npreedit_skin: {image: a.png, slice: [20,4,20,4]}\nchip_skin: {image: b.png, slice: [4,4,4,4]}\n",
+                              err, sizeof(err));
+  CHECK(spec != nullptr);
+  if (spec) {
+    NovaUIRegions reg{};
+    reg.panel_rect = {0, 0, 100, 60};
+    NovaSkinImageSize bad_slice[] = {{40, 20}, {32, 32}};  // 20 + 20 >= 40
+    CHECK(nova_skin_arrange_v2(spec, bad_slice, 2, &reg, nullptr, 0) == nullptr);
+    NovaSkinImageSize over_budget[] = {{2048, 2048}, {32, 32}};  // > 4,194,304
+    CHECK(nova_skin_arrange_v2(spec, over_budget, 2, &reg, nullptr, 0) == nullptr);
+    nova_skin_spec_free(spec);
+  }
+}
+
 int main() {
   TestParse();
   TestPalette();
@@ -1618,6 +2107,9 @@ int main() {
   TestLayoutV2AndRegions();
   TestSkinSpecAndArrange();
   TestAltLabelStart();
+  TestThemeV2AndBuiltins();
+  TestLayoutModesAndVectorStyling();
+  TestSkinV2();
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

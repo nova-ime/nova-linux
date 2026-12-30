@@ -7,6 +7,15 @@ local quanpin = require("nova_quanpin")
 
 local function func(input, seg, env)
     local ctx = env.engine.context
+    if seg:has_tag("nova_ps") then return end
+    if seg:has_tag("uppercase") and seg.start == 0 and seg._end == #ctx.input
+        and ctx:get_option("english")
+        and ctx:get_property("nova_layout_type") == "phonoshape" then
+        local cand = Candidate("uppercase", seg.start, seg._end, input, "")
+        cand.quality = -100
+        yield(cand)
+        return
+    end
     local typed = ctx:get_option("english") and english.typed(ctx)
     if seg.start == 0 and seg._end == #ctx.input and seg:has_tag("abc") and not seg:has_tag("date")
         and not (typed and english.has(typed)) and quanpin.broken_head(ctx) then

@@ -1,0 +1,10 @@
+id: engine-phonoshape
+type: engine
+name: 输入法引擎 2.0
+version: 1.0.0
+author: Nova
+license: GPL-3.0
+description: 支持双拼或全拼配合实时辅助码筛选，切换辅助码即时生效
+files:
+  README.md: 9fb11ff3c29403ea8da9de467866895ebe691f091de1cf8c7bd79c0ae6261e39
+  engine.tsv: 43c84efdfcd6b62d3c7a36d3536867830760f055730f7d51b1daf2ef6c8050b6

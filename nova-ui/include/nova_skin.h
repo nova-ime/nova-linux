@@ -23,6 +23,19 @@ extern "C" {
 #define NOVA_SKIN_MAX_DECORATIONS 16
 #define NOVA_SKIN_MAX_REPEAT 128
 
+#define NOVA_SKIN_Z_PANEL_BG 0
+#define NOVA_SKIN_Z_COMPONENT_BG 1
+#define NOVA_SKIN_Z_PANEL_FG 2
+
+#define NOVA_SKIN_REPLACE_BACKDROP (1u << 0)
+#define NOVA_SKIN_REPLACE_PREEDIT (1u << 1)
+#define NOVA_SKIN_REPLACE_CANDIDATES (1u << 2)
+#define NOVA_SKIN_REPLACE_CHIP_BLUE (1u << 3)
+#define NOVA_SKIN_REPLACE_CHIP_PURPLE (1u << 4)
+#define NOVA_SKIN_REPLACE_CHIP_ORANGE (1u << 5)
+#define NOVA_SKIN_REPLACE_CHIP_GREEN (1u << 6)
+#define NOVA_SKIN_REPLACE_CHIP_FOCUS (1u << 7)
+
 typedef enum {
   NOVA_SKIN_WRAP_PANEL = 0,    /* 包裹整个候选面板 */
   NOVA_SKIN_WRAP_MAIN_ROW = 1  /* 仅包裹编码行与全部主词块（含折行），备选列留在框外 */
@@ -79,43 +92,50 @@ typedef struct {
 } NovaSkinDecorationInfo;
 
 typedef struct {
-  int image_index;     /* 对应去重图像表下标，0 固定为 frame */
+  int image_index;     /* 对应去重图像表下标，有外框时 0 为 frame */
   NovaUIRect src_rect; /* 原图像素源矩形 */
   NovaUIRect dst_rect; /* 相对面板内容原点的逻辑目标矩形 */
   double opacity;      /* 0.0 .. 1.0 */
   int is_frame_patch;  /* 1 表示九宫格切片，各端绘制时应将共享边对齐到物理像素 */
+  int z_layer;         /* NOVA_SKIN_Z_PANEL_BG(0) / COMPONENT_BG(1) / PANEL_FG(2) */
 } NovaSkinDrawCmd;
 
 typedef struct {
   NovaSkinInsets extra;        /* 相对 panel_rect 四边外扩的逻辑像素 */
   NovaUIRect frame_rect;       /* 九宫格框体总矩形（相对面板内容原点） */
-  const NovaSkinDrawCmd* cmds; /* 已按 background -> 9-slice -> foreground 排序 */
+  const NovaSkinDrawCmd* cmds; /* 已按 z_layer (0 -> 1 -> 2) 排序 */
   int cmd_count;
+  unsigned int replaces;       /* NOVA_SKIN_REPLACE_* 位掩码 */
 } NovaSkinPlan;
 
 typedef struct NovaSkinSpec NovaSkinSpec;
 typedef struct NovaSkinPlanHandle NovaSkinPlanHandle;
 
-/* 解析 skin.yaml 文本。失败返回 NULL，若提供 error_buf 则写入简明 UTF-8 错误说明。 */
+/* 解析 skin.yaml 文本（支持 version 1 与 version 2）。失败返回 NULL，若提供 error_buf 则写入简明 UTF-8 错误说明。 */
 NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t error_cap);
 void nova_skin_spec_free(NovaSkinSpec* spec);
 
+int nova_skin_spec_version(const NovaSkinSpec* spec);
 NovaSkinWrap nova_skin_spec_wrap(const NovaSkinSpec* spec);
 NovaSkinInsets nova_skin_spec_slice(const NovaSkinSpec* spec);
 NovaSkinInsets nova_skin_spec_frame_padding(const NovaSkinSpec* spec);
 int nova_skin_spec_min_width(const NovaSkinSpec* spec);
 int nova_skin_spec_frame_height(const NovaSkinSpec* spec);
 
-/* 去重后的 PNG 文件列表；下标 0 永远是 frame。 */
+/* 去重后的 PNG 文件列表；有外框时下标 0 为 frame。 */
 int nova_skin_spec_image_count(const NovaSkinSpec* spec);
 const char* nova_skin_spec_image_name(const NovaSkinSpec* spec, int index);
 
 int nova_skin_spec_decoration_count(const NovaSkinSpec* spec);
 int nova_skin_spec_decoration(const NovaSkinSpec* spec, int index, NovaSkinDecorationInfo* out);
 
-/* 按已解码图片的宽高数组与语义锚框计算九宫格与装饰绘制计划。校验失败返回 NULL。 */
+/* v1 兼容入口：转发至 nova_skin_arrange_v2(..., NULL, 0)。 */
 NovaSkinPlanHandle* nova_skin_arrange(const NovaSkinSpec* spec, const NovaSkinImageSize* image_sizes, int image_count,
                                       const NovaUIRegions* regions);
+/* v2 入口：支持外框 + 编码行/候选区/词块多部件九宫格与分层绘制计划。校验失败返回 NULL。 */
+NovaSkinPlanHandle* nova_skin_arrange_v2(const NovaSkinSpec* spec, const NovaSkinImageSize* image_sizes,
+                                         int image_count, const NovaUIRegions* regions,
+                                         const NovaUIChipRegion* chips, int chip_count);
 const NovaSkinPlan* nova_skin_plan_view(const NovaSkinPlanHandle* handle);
 void nova_skin_plan_free(NovaSkinPlanHandle* handle);
 

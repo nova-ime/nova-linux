@@ -53,6 +53,9 @@ done
 
 cp -R -- "$root/nova-schema/." "$stage/"
 cp -R -- "$root/plugins/." "$stage/plugins/"
+for engine in engine-classic engine-phonoshape; do
+    python3 -IB "$root/settings/novaplugin.py" check "$stage/plugins/$engine"
+done
 for scheme in zrm flypy moqi; do
     plugin="$stage/plugins/aux-$scheme"
     fixes="$root/scripts/wanxiang/aux_fixes/$scheme.tsv"
@@ -65,8 +68,22 @@ for scheme in zrm flypy moqi; do
 done
 cp -- "$root/.deps/rime-prelude/"{key_bindings,punctuation}.yaml "$stage/"
 cp -- "$root/nova-ui/themes/"*.yaml "$stage/nova_themes/"
+install -m644 "$root/nova-ui/schema/theme_spec.json" "$stage/nova_themes/"
 cp -- "$downloads/"{gpt2.gguf,charmap.tsv} "$stage/nova_lm/"
 cp -- "$downloads/"{nova_wx,nova_wx_jp}.dict.yaml "$stage/"
+# Engine 2.0 seeks by the first two syllables, independently of the selected
+# auxiliary table. Its base uses compact, undelimited codes and original weights.
+base="$downloads/nova_wx.base.txt"
+if [[ ! -s "$base" || "$downloads/zrm.zip" -nt "$base" ||
+      "$root/scripts/wanxiang/aux_tables.py" -nt "$base" ||
+      "$root/scripts/wanxiang/wx2nova.py" -nt "$base" ]]; then
+    [[ -d "$downloads/zrm/dicts" ]] || unzip -oq "$downloads/zrm.zip" -d "$downloads/zrm"
+    python3 -IB "$root/scripts/wanxiang/aux_tables.py" base \
+        "$downloads/zrm/dicts" "$base.part" "${tables[@]}"
+    mv -f -- "$base.part" "$base"
+fi
+mkdir -p "$stage/nova_aux"
+python3 -IB "$root/scripts/phonoshape/index.py" "$base" "$stage/nova_aux" --metadata "$root"
 if [[ ! -s "$stage/aux-base.tsv.gz" || "$downloads/nova_wx_jp.dict.yaml" -nt "$stage/aux-base.tsv.gz" ]]; then
     awk -F '\t' 'body { gsub(/~/, "", $2); print $1 "\t" $2 "\t" $3 } /^\.\.\.$/ { body=1 }' \
         "$downloads/nova_wx_jp.dict.yaml" | gzip -n > "$stage/aux-base.tsv.gz.part"

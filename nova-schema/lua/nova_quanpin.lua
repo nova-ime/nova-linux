@@ -617,8 +617,10 @@ local function bigram(a, b)
 end
 
 -- 一串小写字母切成单元。prev 是它前面的音节（没有时为 ""），after_abbr 是它前面的单元是不是简拼，
--- at_start 是它是不是整个输入的开头。
-local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
+-- at_start 是它是不是整个输入的开头。jianpin / typo 省略（nil）时默认 true（兼容内部单测直接调用）。
+local function segment(text, prev, after_abbr, fuzzy, partial, at_start, jianpin, typo)
+    if jianpin == nil then jianpin = true end
+    if typo == nil then typo = true end
     local n = #text
     local best = {}
     for i = 0, n do best[i] = {} end
@@ -637,14 +639,16 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
                     if not old or v > old[1] then best[i + l][canon] = { v, i, last, s, "s", canon ~= s and canon or nil } end
                 end
             end
-            for l = 2, math.min(T.maxfix, n - i) do
-                local s = text:sub(i + 1, i + l)
-                local list = T.fix[s]
-                if list and (i + l < n or not T.lp[s]) then
-                    for _, fix in ipairs(list) do
-                        local v = score + bigram(last, fix) + CORRECT + list[fix]
-                        local old = best[i + l][fix]
-                        if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix, true } end
+            if typo then
+                for l = 2, math.min(T.maxfix, n - i) do
+                    local s = text:sub(i + 1, i + l)
+                    local list = T.fix[s]
+                    if list and (i + l < n or not T.lp[s]) then
+                        for _, fix in ipairs(list) do
+                            local v = score + bigram(last, fix) + CORRECT + list[fix]
+                            local old = best[i + l][fix]
+                            if not old or v > old[1] then best[i + l][fix] = { v, i, last, s, "s", fix, true } end
+                        end
                     end
                 end
             end
@@ -683,12 +687,14 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
             local v = score + GARBAGE
             local old = best[i + 1][""]
             if not old or v > old[1] then best[i + 1][""] = { v, i, last, text:sub(i + 1, i + 1), "g" } end
-            for l = 1, math.min(2, n - i) do
-                local s = text:sub(i + 1, i + l)
-                if INITIAL_KEY[s] then
-                    v = score + ABBREV
-                    old = best[i + l][""]
-                    if not old or v > old[1] then best[i + l][""] = { v, i, last, s, "j" } end
+            if jianpin then
+                for l = 1, math.min(2, n - i) do
+                    local s = text:sub(i + 1, i + l)
+                    if INITIAL_KEY[s] then
+                        v = score + ABBREV
+                        old = best[i + l][""]
+                        if not old or v > old[1] then best[i + l][""] = { v, i, last, s, "j" } end
+                    end
                 end
             end
         end
@@ -759,16 +765,18 @@ local function segment(text, prev, after_abbr, fuzzy, partial, at_start)
     end
     -- 末尾单独一个声母、前面是简拼：也当简拼。前面是完整音节时仍留着不动，见文件头。
     -- 整个输入只有这一个声母时也当简拼（n 出「你、那」）：前面没有词，不会搅动什么。
-    local tail, before = out[#out], out[#out - 1]
-    if tail and tail.kind == "p" and INITIAL_KEY[tail.raw]
-        and (before and before.kind == "j" or not before and (after_abbr or at_start)) then
-        tail.code, tail.kind = INITIAL_KEY[tail.raw] .. WILDCARD, "j"
+    if jianpin then
+        local tail, before = out[#out], out[#out - 1]
+        if tail and tail.kind == "p" and INITIAL_KEY[tail.raw]
+            and (before and before.kind == "j" or not before and (after_abbr or at_start)) then
+            tail.code, tail.kind = INITIAL_KEY[tail.raw] .. WILDCARD, "j"
+        end
     end
     return out
 end
 
 -- 一段原始字母（可能夹着大写和 '）切成单元。prev、after_abbr、at_start 同上。
-local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start, abbrev, slide, lookup)
+local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start, abbrev, slide, lookup, jianpin, typo)
     local sp = layout and layout ~= "quanpin"
     if sp and raw:find("[%u`]") then fuzzy = nil end
     local out, pos = {}, 1
@@ -784,7 +792,7 @@ local function tokenize(raw, prev, after_abbr, layout, fuzzy, partial, at_start,
                     and sp_pure(run, layout, sp_slide(run, layout, (after_abbr and pos == 1) or delim_before, delim_after, fuzzy),
                         lookup, fuzzy)
                     or sp_segment(run, layout, abbrev and not aux_next, fuzzy))
-                or segment(run, prev, after_abbr, fuzzy, partial, at_start and pos == 1)
+                or segment(run, prev, after_abbr, fuzzy, partial, at_start and pos == 1, jianpin, typo)
             for _, unit in ipairs(units) do out[#out + 1] = unit end
             pos = pos + #run
         else
@@ -1210,10 +1218,12 @@ local function edit(env, ctx, at, removed, text, at_end)
         if units[i].kind == "s" then prev = units[i].syl or units[i].raw break end
         if units[i].kind ~= "d" then break end
     end
+    local jianpin = ctx.get_option and ctx:get_option("jianpin") == true or false
+    local typo = ctx.get_option and ctx:get_option("typo_correct") == true or false
     local new = {}
     for i = 1, lo - 1 do new[#new + 1] = units[i] end
     for _, unit in ipairs(tokenize(window, prev, after_abbr, env.layout, env.fuzzy, false, lo == 1, false,
-            slide, slide and env.word_lookup)) do new[#new + 1] = unit end
+            slide, slide and env.word_lookup, jianpin, typo)) do new[#new + 1] = unit end
     for i = hi + 1, #units do new[#new + 1] = units[i] end
     -- 光标留在改动处的拼音位置，可以在音节中间。
     apply(env, ctx, new, not at_end and at + #text or nil)

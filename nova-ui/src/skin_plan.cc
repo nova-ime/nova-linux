@@ -141,6 +141,7 @@ bool SplitFlow(const std::string& inside, std::vector<std::string>* items) {
   items->clear();
   std::string cur;
   char quote = 0;
+  int depth = 0;
   for (size_t i = 0; i < inside.size(); i++) {
     const char c = inside[i];
     if (quote) {
@@ -155,14 +156,21 @@ bool SplitFlow(const std::string& inside, std::vector<std::string>* items) {
     } else if (c == '"' || c == '\'') {
       quote = c;
       cur += c;
-    } else if (c == ',') {
+    } else if (c == '[' || c == '{') {
+      depth++;
+      cur += c;
+    } else if (c == ']' || c == '}') {
+      depth--;
+      if (depth < 0) return false;
+      cur += c;
+    } else if (c == ',' && depth == 0) {
       items->push_back(Trim(cur));
       cur.clear();
     } else {
       cur += c;
     }
   }
-  if (quote) return false;
+  if (quote || depth != 0) return false;
   const std::string tail = Trim(cur);
   if (!tail.empty() || !items->empty()) items->push_back(tail);
   return true;
@@ -226,16 +234,43 @@ bool ParseInlineMap(const std::string& raw, std::map<std::string, std::string>* 
   return !out->empty();
 }
 
+struct SkinSlot {
+  bool present = false;
+  int image_index = -1;
+  NovaSkinInsets slice{};
+  NovaSkinInsets padding{};
+  int opacity = 100;
+};
+
+constexpr const char* kComponentSlotNames[] = {
+    "preedit_skin",    "candidates_skin", "chip_skin",       "chip_blue_skin",
+    "chip_purple_skin", "chip_orange_skin", "chip_green_skin", "chip_focus_skin",
+};
+
+bool IsComponentSlotKey(const std::string& key) {
+  for (const char* name : kComponentSlotNames) {
+    if (key == name) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 struct NovaSkinSpec {
+  int version = 1;
+  bool has_frame = false;
+  int frame_image_index = -1;
   NovaSkinWrap wrap = NOVA_SKIN_WRAP_PANEL;
   NovaSkinInsets slice{};
   NovaSkinInsets frame_padding{};
   int min_width = 0;
   int frame_height = 0;
-  std::vector<std::string> images;  // images[0] 永远是 frame
+  std::vector<std::string> images;  // 有外框时 images[0] 为 frame
   std::vector<NovaSkinDecorationInfo> decorations;
+  SkinSlot preedit_skin;
+  SkinSlot candidates_skin;
+  SkinSlot chip_skin;
+  SkinSlot chip_tone_skins[5];  // 下标对应 NovaUIChipTone 0..4
 
   int InternImage(const std::string& name) {
     for (size_t i = 0; i < images.size(); i++) {
@@ -243,6 +278,18 @@ struct NovaSkinSpec {
     }
     images.push_back(name);
     return static_cast<int>(images.size() - 1);
+  }
+
+  SkinSlot* SlotByName(const std::string& key) {
+    if (key == "preedit_skin") return &preedit_skin;
+    if (key == "candidates_skin") return &candidates_skin;
+    if (key == "chip_skin") return &chip_skin;
+    if (key == "chip_blue_skin") return &chip_tone_skins[NOVA_CHIP_TONE_BLUE];
+    if (key == "chip_purple_skin") return &chip_tone_skins[NOVA_CHIP_TONE_PURPLE];
+    if (key == "chip_orange_skin") return &chip_tone_skins[NOVA_CHIP_TONE_ORANGE];
+    if (key == "chip_green_skin") return &chip_tone_skins[NOVA_CHIP_TONE_GREEN];
+    if (key == "chip_focus_skin") return &chip_tone_skins[NOVA_CHIP_TONE_FOCUS];
+    return nullptr;
   }
 };
 
@@ -278,6 +325,7 @@ NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t err
   std::set<std::string> seen;
   std::string frame_name;
   std::vector<std::string> raw_decorations;
+  std::map<std::string, std::string> raw_component_slots;
   auto spec = std::make_unique<NovaSkinSpec>();
   bool has_version = false, has_slice = false, has_frame = false;
 
@@ -318,7 +366,8 @@ NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t err
 
     if (key == "version") {
       int v = 0;
-      if (!ParseBoundedInt(val_raw, 1, 1, &v)) return fail("version 必须为 1");
+      if (!ParseBoundedInt(val_raw, 1, 2, &v)) return fail("version 必须为 1 或 2");
+      spec->version = v;
       has_version = true;
     } else if (key == "wrap") {
       std::string v;
@@ -351,6 +400,8 @@ NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t err
       } else {
         return fail("decorations 应为多行列表或 []");
       }
+    } else if (IsComponentSlotKey(key)) {
+      raw_component_slots[key] = val_raw;
     } else {
       return fail("未知字段：" + key);
     }
@@ -360,17 +411,76 @@ NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t err
     WriteError(error_buf, error_cap, "缺少必填字段 version");
     return nullptr;
   }
-  if (!has_frame) {
-    WriteError(error_buf, error_cap, "缺少必填字段 frame");
-    return nullptr;
-  }
-  if (!has_slice) {
-    WriteError(error_buf, error_cap, "缺少必填字段 slice");
-    return nullptr;
+  if (spec->version == 1) {
+    if (!raw_component_slots.empty()) {
+      WriteError(error_buf, error_cap, "部件皮肤槽位需要 version: 2");
+      return nullptr;
+    }
+    if (!has_frame) {
+      WriteError(error_buf, error_cap, "缺少必填字段 frame");
+      return nullptr;
+    }
+    if (!has_slice) {
+      WriteError(error_buf, error_cap, "缺少必填字段 slice");
+      return nullptr;
+    }
+  } else {
+    if (has_frame != has_slice) {
+      WriteError(error_buf, error_cap, "frame 与 slice 必须同时指定");
+      return nullptr;
+    }
+    if (!has_frame && raw_component_slots.empty()) {
+      WriteError(error_buf, error_cap, "version 2 至少需要 frame 或一个部件皮肤槽位");
+      return nullptr;
+    }
   }
 
-  // 下标 0 永远是 frame
-  spec->InternImage(frame_name);
+  // 有外框时下标 0 永远是 frame
+  if (has_frame) {
+    spec->has_frame = true;
+    spec->frame_image_index = spec->InternImage(frame_name);
+  }
+
+  // 解析 v2 部件九宫格槽位（按固定顺序 intern 图片保证确定性）
+  static const std::set<std::string> kSlotKeys = {"image", "slice", "padding", "opacity"};
+  for (const char* slot_name : kComponentSlotNames) {
+    auto it = raw_component_slots.find(slot_name);
+    if (it == raw_component_slots.end()) continue;
+    std::map<std::string, std::string> f;
+    if (!ParseInlineMap(it->second, &f)) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 不是合法单行映射");
+      return nullptr;
+    }
+    for (const auto& kv : f) {
+      if (!kSlotKeys.count(kv.first)) {
+        WriteError(error_buf, error_cap, std::string(slot_name) + " 含未知字段：" + kv.first);
+        return nullptr;
+      }
+    }
+    if (!f.count("image") || !ValidPngFileName(f["image"])) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 缺少合法 image");
+      return nullptr;
+    }
+    if (!f.count("slice")) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 缺少必填字段 slice");
+      return nullptr;
+    }
+    SkinSlot* slot = spec->SlotByName(slot_name);
+    slot->present = true;
+    slot->image_index = spec->InternImage(f["image"]);
+    if (!ParseIntInsets(f["slice"], NOVA_SKIN_MAX_EDGE, &slot->slice)) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 的 slice 必须为 4 个 0..2048 整数");
+      return nullptr;
+    }
+    if (f.count("padding") && !ParseIntInsets(f["padding"], 256, &slot->padding)) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 的 padding 必须为 4 个 0..256 整数");
+      return nullptr;
+    }
+    if (f.count("opacity") && !ParseBoundedInt(f["opacity"], 0, 100, &slot->opacity)) {
+      WriteError(error_buf, error_cap, std::string(slot_name) + " 的 opacity 必须为 0..100 整数");
+      return nullptr;
+    }
+  }
 
   static const std::set<std::string> kDecoKeys = {
       "image", "side", "mode", "layer", "width", "x", "y", "opacity", "spacing", "count", "avoid"};
@@ -469,6 +579,7 @@ NovaSkinSpec* nova_skin_spec_parse(const char* yaml, char* error_buf, size_t err
 
 void nova_skin_spec_free(NovaSkinSpec* spec) { delete spec; }
 
+int nova_skin_spec_version(const NovaSkinSpec* spec) { return spec ? spec->version : 0; }
 NovaSkinWrap nova_skin_spec_wrap(const NovaSkinSpec* spec) { return spec ? spec->wrap : NOVA_SKIN_WRAP_PANEL; }
 NovaSkinInsets nova_skin_spec_slice(const NovaSkinSpec* spec) { return spec ? spec->slice : NovaSkinInsets{}; }
 NovaSkinInsets nova_skin_spec_frame_padding(const NovaSkinSpec* spec) {
@@ -495,7 +606,14 @@ int nova_skin_spec_decoration(const NovaSkinSpec* spec, int index, NovaSkinDecor
 
 NovaSkinPlanHandle* nova_skin_arrange(const NovaSkinSpec* spec, const NovaSkinImageSize* image_sizes, int image_count,
                                       const NovaUIRegions* regions) {
+  return nova_skin_arrange_v2(spec, image_sizes, image_count, regions, nullptr, 0);
+}
+
+NovaSkinPlanHandle* nova_skin_arrange_v2(const NovaSkinSpec* spec, const NovaSkinImageSize* image_sizes,
+                                         int image_count, const NovaUIRegions* regions,
+                                         const NovaUIChipRegion* chips, int chip_count) {
   if (!spec || !image_sizes || !regions) return nullptr;
+  if (chip_count < 0 || (chip_count > 0 && !chips)) return nullptr;
   if (image_count != static_cast<int>(spec->images.size()) || image_count <= 0) return nullptr;
   if (!(regions->panel_rect.width > 0 && regions->panel_rect.width <= 65536) ||
       !(regions->panel_rect.height > 0 && regions->panel_rect.height <= 65536)) {
@@ -511,10 +629,21 @@ NovaSkinPlanHandle* nova_skin_arrange(const NovaSkinSpec* spec, const NovaSkinIm
     if (total_pixels > NOVA_SKIN_MAX_TOTAL_PIXELS) return nullptr;
   }
 
-  const double frame_iw = static_cast<double>(image_sizes[0].width);
-  const double frame_ih = static_cast<double>(image_sizes[0].height);
-  if (spec->slice.left + spec->slice.right >= frame_iw || spec->slice.top + spec->slice.bottom >= frame_ih) {
-    return nullptr;
+  auto valid_slice = [&](int img_idx, const NovaSkinInsets& s) {
+    if (img_idx < 0 || img_idx >= image_count) return false;
+    const double iw = static_cast<double>(image_sizes[img_idx].width);
+    const double ih = static_cast<double>(image_sizes[img_idx].height);
+    return s.left + s.right < iw && s.top + s.bottom < ih;
+  };
+
+  if (spec->has_frame && !valid_slice(spec->frame_image_index, spec->slice)) return nullptr;
+  const SkinSlot* all_slots[] = {
+      &spec->preedit_skin,        &spec->candidates_skin,    &spec->chip_skin,
+      &spec->chip_tone_skins[0],  &spec->chip_tone_skins[1], &spec->chip_tone_skins[2],
+      &spec->chip_tone_skins[3],  &spec->chip_tone_skins[4],
+  };
+  for (const SkinSlot* slot : all_slots) {
+    if (slot->present && !valid_slice(slot->image_index, slot->slice)) return nullptr;
   }
 
   // 校验所有装饰目标宽高 <= 512
@@ -553,20 +682,46 @@ NovaSkinPlanHandle* nova_skin_arrange(const NovaSkinSpec* spec, const NovaSkinIm
 
   auto handle = std::make_unique<NovaSkinPlanHandle>();
   handle->view.frame_rect = frame_rect;
+  handle->view.replaces = 0;
   const double pw = regions->panel_rect.width;
   const double ph = regions->panel_rect.height;
 
-  auto add_cmd = [&](int image_index, NovaUIRect dst, NovaUIRect src, double opacity, int is_patch) {
+  auto add_cmd = [&](int image_index, NovaUIRect dst, NovaUIRect src, double opacity, int is_patch, int z_layer) {
     if (dst.width <= 0 || dst.height <= 0 || src.width <= 0 || src.height <= 0 || opacity <= 0) return;
     auto& e = handle->view.extra;
     e.left = std::max(e.left, -dst.x);
     e.top = std::max(e.top, -dst.y);
     e.right = std::max(e.right, dst.x + dst.width - pw);
     e.bottom = std::max(e.bottom, dst.y + dst.height - ph);
-    handle->cmds.push_back({image_index, src, dst, opacity, is_patch});
+    handle->cmds.push_back({image_index, src, dst, opacity, is_patch, z_layer});
   };
 
-  auto emit_decorations = [&](NovaSkinLayer target_layer) {
+  auto emit_nine_slice = [&](int image_index, const NovaUIRect& target, const NovaSkinInsets& s, double opacity,
+                             int z_layer) {
+    if (target.width <= 0 || target.height <= 0 || opacity <= 0) return;
+    const double iw = static_cast<double>(image_sizes[image_index].width);
+    const double ih = static_cast<double>(image_sizes[image_index].height);
+    const double sx[4] = {0, s.left, iw - s.right, iw};
+    const double sy[4] = {0, s.top, ih - s.bottom, ih};
+    const double kx = (s.left + s.right > 0 && target.width < s.left + s.right) ? target.width / (s.left + s.right) : 1.0;
+    const double ky = (s.top + s.bottom > 0 && target.height < s.top + s.bottom) ? target.height / (s.top + s.bottom) : 1.0;
+    const double dx[4] = {target.x, target.x + s.left * kx, target.x + target.width - s.right * kx,
+                          target.x + target.width};
+    const double dy[4] = {target.y, target.y + s.top * ky, target.y + target.height - s.bottom * ky,
+                          target.y + target.height};
+    for (int j = 0; j < 3; j++) {
+      for (int i = 0; i < 3; i++) {
+        add_cmd(image_index, {dx[i], dy[j], dx[i + 1] - dx[i], dy[j + 1] - dy[j]},
+                {sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j]}, opacity, 1, z_layer);
+      }
+    }
+  };
+
+  auto expand_rect = [](const NovaUIRect& r, const NovaSkinInsets& p) -> NovaUIRect {
+    return {r.x - p.left, r.y - p.top, r.width + p.left + p.right, r.height + p.top + p.bottom};
+  };
+
+  auto emit_decorations = [&](NovaSkinLayer target_layer, int z_layer) {
     for (size_t idx = 0; idx < spec->decorations.size(); idx++) {
       const auto& d = spec->decorations[idx];
       if (d.layer != target_layer) continue;
@@ -602,31 +757,62 @@ NovaSkinPlanHandle* nova_skin_arrange(const NovaSkinSpec* spec, const NovaSkinIm
       const NovaUIRect src = {0, 0, static_cast<double>(im.width), static_cast<double>(im.height)};
       const double opacity = static_cast<double>(d.opacity) / 100.0;
       for (int i = 0; i < count; i++, x += step) {
-        add_cmd(d.image_index, {x, y, w, h}, src, opacity, 0);
+        add_cmd(d.image_index, {x, y, w, h}, src, opacity, 0, z_layer);
       }
     }
   };
 
-  // 1. background 装饰
-  emit_decorations(NOVA_SKIN_LAYER_BACKGROUND);
+  // z_layer 0: panel background decorations + outer 9-slice frame
+  emit_decorations(NOVA_SKIN_LAYER_BACKGROUND, NOVA_SKIN_Z_PANEL_BG);
+  if (spec->has_frame) {
+    emit_nine_slice(spec->frame_image_index, frame_rect, spec->slice, 1.0, NOVA_SKIN_Z_PANEL_BG);
+    handle->view.replaces |= NOVA_SKIN_REPLACE_BACKDROP;
+  }
 
-  // 2. 九宫格框体切片（四角在框体过小时等比缩放避免重叠）
-  const NovaSkinInsets& s = spec->slice;
-  const double sx[4] = {0, s.left, frame_iw - s.right, frame_iw};
-  const double sy[4] = {0, s.top, frame_ih - s.bottom, frame_ih};
-  const double kx = (s.left + s.right > 0 && fw < s.left + s.right) ? fw / (s.left + s.right) : 1.0;
-  const double ky = (s.top + s.bottom > 0 && fh < s.top + s.bottom) ? fh / (s.top + s.bottom) : 1.0;
-  const double dx[4] = {frame_rect.x, frame_rect.x + s.left * kx, frame_rect.x + fw - s.right * kx, frame_rect.x + fw};
-  const double dy[4] = {frame_rect.y, frame_rect.y + s.top * ky, frame_rect.y + fh - s.bottom * ky, frame_rect.y + fh};
-  for (int j = 0; j < 3; j++) {
-    for (int i = 0; i < 3; i++) {
-      add_cmd(0, {dx[i], dy[j], dx[i + 1] - dx[i], dy[j + 1] - dy[j]},
-              {sx[i], sy[j], sx[i + 1] - sx[i], sy[j + 1] - sy[j]}, 1.0, 1);
+  // z_layer 1: component 9-slices (preedit -> candidates -> per-chip)
+  if (spec->preedit_skin.present && regions->has_preedit && regions->preedit_rect.width > 0 &&
+      regions->preedit_rect.height > 0) {
+    const NovaUIRect dst = expand_rect(regions->preedit_rect, spec->preedit_skin.padding);
+    emit_nine_slice(spec->preedit_skin.image_index, dst, spec->preedit_skin.slice,
+                    static_cast<double>(spec->preedit_skin.opacity) / 100.0, NOVA_SKIN_Z_COMPONENT_BG);
+    handle->view.replaces |= NOVA_SKIN_REPLACE_PREEDIT;
+  }
+
+  if (spec->candidates_skin.present) {
+    NovaUIRect cand_base{};
+    if (regions->has_candidate_list) {
+      cand_base = regions->candidate_list_rect;
+    } else if (!regions->has_blocks && regions->has_candidates) {
+      cand_base = regions->candidates_rect;
+    }
+    if (cand_base.width > 0 && cand_base.height > 0) {
+      const NovaUIRect dst = expand_rect(cand_base, spec->candidates_skin.padding);
+      emit_nine_slice(spec->candidates_skin.image_index, dst, spec->candidates_skin.slice,
+                      static_cast<double>(spec->candidates_skin.opacity) / 100.0, NOVA_SKIN_Z_COMPONENT_BG);
+      handle->view.replaces |= NOVA_SKIN_REPLACE_CANDIDATES;
     }
   }
 
-  // 3. foreground 装饰
-  emit_decorations(NOVA_SKIN_LAYER_FOREGROUND);
+  for (int i = 0; i < chip_count; i++) {
+    const NovaUIChipRegion& chip = chips[i];
+    if (!(chip.rect.width > 0 && chip.rect.height > 0)) continue;
+    const int tone = (chip.tone >= NOVA_CHIP_TONE_BLUE && chip.tone <= NOVA_CHIP_TONE_FOCUS)
+                         ? static_cast<int>(chip.tone)
+                         : static_cast<int>(NOVA_CHIP_TONE_BLUE);
+    const SkinSlot* slot = spec->chip_tone_skins[tone].present ? &spec->chip_tone_skins[tone]
+                           : spec->chip_skin.present           ? &spec->chip_skin
+                                                               : nullptr;
+    if (!slot) continue;
+    const NovaUIRect dst = expand_rect(chip.rect, slot->padding);
+    emit_nine_slice(slot->image_index, dst, slot->slice, static_cast<double>(slot->opacity) / 100.0,
+                    NOVA_SKIN_Z_COMPONENT_BG);
+    handle->view.replaces |= (1u << (3 + static_cast<unsigned int>(tone)));
+  }
+
+  // z_layer 2: foreground decorations
+  // v1 皮肤向后兼容：旧版 foreground 装饰紧随外框九宫格、画在候选文字之下（z_layer = 0），保持逐像素零变化；
+  // 仅 v2 皮肤将 foreground 装饰放到前景层（z_layer = 2）。
+  emit_decorations(NOVA_SKIN_LAYER_FOREGROUND, spec->version == 1 ? NOVA_SKIN_Z_PANEL_BG : NOVA_SKIN_Z_PANEL_FG);
 
   handle->view.cmds = handle->cmds.data();
   handle->view.cmd_count = static_cast<int>(handle->cmds.size());

@@ -30,7 +30,7 @@ local function segments(input, raw, map, tree, path, selected)
         breaks[at] = true
     end
     for line in tree:gmatch("[^\n]+") do
-        local flags, from, to, text = line:match("^([^\t]*)\t(%d+)\t(%d+)\t[^\t]*\t([^\t]*)")
+        local flags, from, to, code_col, text = line:match("^([^\t]*)\t(%d+)\t(%d+)\t([^\t]*)\t([^\t]*)")
         if flags then
             from, to = math.max(0, tonumber(from)), math.min(n, tonumber(to))
             local head = flags:match("^[^a]*")
@@ -40,8 +40,24 @@ local function segments(input, raw, map, tree, path, selected)
                 left = map and map[from + 1] or from, right = map and map[to + 1] or to }
             if not selected and from > 0 then add(from) end
             if not selected and to > from and to < n then add(to) end
+            -- 显式空格切分的变长音节（如智能音形全拼或小写辅码，与 nova-ui LetterBreaks 一致）。
+            local used_explicit = false
+            if not path and not head:find("[et]") and code_col and code_col:find(" ", 1, true) then
+                local pos, parts, total = from, {}, 0
+                for chunk in code_col:gmatch("[^ ]+") do
+                    parts[#parts + 1] = #chunk
+                    total = total + #chunk
+                end
+                if #parts > 0 and from + total == to then
+                    used_explicit = true
+                    for idx = 1, #parts - 1 do
+                        pos = pos + parts[idx]
+                        add(pos)
+                    end
+                end
+            end
             -- 无转码单元的原生双拼、未完成输入仍沿用面板的分界规则。
-            if not path and not head:find("[et]") then
+            if not path and not used_explicit and not head:find("[et]") then
                 local i = from
                 while i < to do
                     if not lower(input:sub(i + 1, i + 1)) then i = i + 1
@@ -167,6 +183,15 @@ function M.move(ctx, position, before)
     if not quanpin.navigation_move(ctx, position) then tree_keys.set_cursor(ctx, position, true) end
     local cursor = ctx:get_property("nova_cursor") or ""
     ctx:set_property("nova_jump_before", before and (state.input .. "|" .. cursor) or "")
+    if ctx:get_property("nova_layout_type") == "phonoshape" then
+        ctx:set_property("nova_ps_focus", "")
+        ctx:set_property("nova_ps_focus_next", "")
+        ctx:set_property("nova_ps_page", "")
+        local pid = ctx:get_property("nova_ps_pick") or ""
+        if pid == "" then pid = "1" end
+        local cur_top = ctx:get_property("nova_ps_text_" .. pid) or ""
+        if cur_top ~= "" then ctx:set_property("nova_ps_focus_text", cur_top) end
+    end
     -- 轮选中的整段拆音词仍由原来的列表确认；只迁移光标签名，不改写输入。
     ctx:set_property("nova_cycle", cycle and (cycle .. ":" .. cursor .. ":" .. state.input) or "")
     ctx:set_property("nova_focus_next", "")

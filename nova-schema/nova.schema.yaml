@@ -23,10 +23,18 @@ switches:
   # 输入方式。内部始终是自然码双拼：全拼和别家双拼都在 lua/nova_quanpin.lua 换成自然码，其余照双拼工作。
   - options: [zrm, flypy, mspy, sogou, quanpin]
     states: [自然码, 小鹤, 微软, 搜狗, 全拼]
-  # 中英混输：整串是一个英文词时出英文候选（lua/nova_english.lua）。默认开。
+  # 中英混输：整串是一个英文词时出英文候选（lua/nova_english.lua）。默认关。
   - name: english
     states: [关, 开]
-    reset: 1
+    reset: 0
+  # 简拼：按声母缩写拼词（引擎 2.0 全拼/双拼及引擎 1.0 全拼）。默认关。
+  - name: jianpin
+    states: [关, 开]
+    reset: 0
+  # 智能纠错：自动纠正拼写错键（引擎 2.0 全拼/双拼显式及引擎 1.0 全拼）。默认关。
+  - name: typo_correct
+    states: [关, 开]
+    reset: 0
 
 engine:
   processors:
@@ -137,7 +145,7 @@ recognizer:
   patterns:
     punct: '^/([0-9]0?|[A-Za-z]+)$'
     uppercase: "^[A-Z][-_+.'0-9A-Za-z]*$"
-    email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+    email: "^[A-Za-z][-_.+0-9A-Za-z]*@.*$"
     url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$"
 
 

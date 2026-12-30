@@ -1,0 +1,59 @@
+# Nova 星语的主题。每个 .yaml 是一套主题，文件名就是主题的编号。
+# 放在用户目录的 nova_themes/ 里；改完在设置里重新选一次这个主题，或者点「重新加载设置」。
+version: 1
+name: "经典深色"
+author: "nova-ime"
+appearance: dark
+
+font:
+  face: ""
+  latin: ""
+  mono: ""
+  size: 15
+  preedit_size: 0
+
+layout:
+  mode: classic
+  backdrop: panel
+  preedit_position: top
+  preedit_gap: 6
+  edge: 10
+  column_gap: 6
+  row_height: 1.5
+  chip_height: 1.55
+  item_gap: 3
+  candidate_direction: vertical
+
+style:
+  card_radius: 10
+  chip_radius: 6
+  chip_padding: 7
+  connector: none
+  branch: none
+  divider: line
+  syllable_separator: space
+  selected_char: underline
+  preview_alt: solid
+  candidate_container: card
+  highlight: indicator
+  label_format: dot
+  chip_border: 1
+  chip_fill: tint
+  card_border: 1
+
+colors:
+  blue: "#3b82f6"
+  purple: "#9b6dff"
+  orange: "#e07a32"
+  green: "#28b47c"
+  chip_text: "#ffffff"
+  focus: "#f5c518"
+  focus_text: "#000000"
+  alt_fill: "#26282e"
+  alt_hover: "#353944"
+  card: "#1b1d22"
+  text: "#f2f4f8"
+  dim: "#9aa2b1"
+  share: "#808896"
+  branch: "#3d4350"
+  card_border: "#363c48"

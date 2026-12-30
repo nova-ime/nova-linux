@@ -1,7 +1,7 @@
 {
-  "$comment": "Nova Appearance API v1 — Single Source of Truth for optional static skin.yaml and package image budgets.",
-  "spec_version": 1,
-  "yaml_version": 1,
+  "$comment": "Nova Appearance API v2 — Single Source of Truth for optional static skin.yaml (v1 and v2 component skins) and package image budgets.",
+  "spec_version": 2,
+  "yaml_versions": [1, 2],
   "min_nova": "1.0.7",
   "limits": {
     "manifest_max_bytes": 65536,
@@ -28,12 +28,50 @@
       }
     }
   },
+  "component_skin_schema": {
+    "kind": "inline_map",
+    "min_yaml_version": 2,
+    "fields": {
+      "image": {
+        "kind": "png_file",
+        "required": true,
+        "note": "根目录 PNG 文件名，必须列于 manifest.yaml 的 files 映射"
+      },
+      "slice": {
+        "kind": "int_insets",
+        "length": 4,
+        "required": true,
+        "min": 0,
+        "max": 2048,
+        "constraints": [
+          "slice[0] + slice[2] < image_width",
+          "slice[1] + slice[3] < image_height"
+        ]
+      },
+      "padding": {
+        "kind": "int_insets",
+        "length": 4,
+        "required": false,
+        "min": 0,
+        "max": 256,
+        "default": [0, 0, 0, 0],
+        "note": "相对部件内容矩形四边外扩的逻辑像素留白"
+      },
+      "opacity": {
+        "kind": "int",
+        "required": false,
+        "min": 0,
+        "max": 100,
+        "default": 100
+      }
+    }
+  },
   "fields": {
     "version": {
       "kind": "int",
       "required": true,
       "min": 1,
-      "max": 1
+      "max": 2
     },
     "wrap": {
       "kind": "choice",
@@ -44,13 +82,17 @@
     },
     "frame": {
       "kind": "png_file",
-      "required": true,
-      "note": "根目录 PNG 文件名，必须列于 manifest.yaml 的 files 映射"
+      "required_in_v1": true,
+      "required_in_v2": false,
+      "paired_with": "slice",
+      "note": "根目录 PNG 文件名，必须列于 manifest.yaml 的 files 映射；v2 下若至少声明了 1 个部件皮肤槽位则可选"
     },
     "slice": {
       "kind": "int_insets",
       "length": 4,
-      "required": true,
+      "required_in_v1": true,
+      "required_in_v2": false,
+      "paired_with": "frame",
       "min": 0,
       "max": 2048,
       "constraints": [
@@ -163,6 +205,54 @@
           "note": "编辑器回读避让提示，运行时绘制忽略，严格按 frame_padding 排版"
         }
       }
+    },
+    "preedit_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "编码/拼音行九宫格皮肤"
+    },
+    "candidates_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "候选列/候选栏九宫格皮肤"
+    },
+    "chip_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "通用词块九宫格皮肤（按状态未单独指定时兜底）"
+    },
+    "chip_blue_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "普通词块九宫格皮肤"
+    },
+    "chip_purple_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "改过的词词块九宫格皮肤"
+    },
+    "chip_orange_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "拿不准的词词块九宫格皮肤"
+    },
+    "chip_green_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "选过的词词块九宫格皮肤"
+    },
+    "chip_focus_skin": {
+      "kind": "component_skin",
+      "required": false,
+      "min_yaml_version": 2,
+      "note": "焦点词块九宫格皮肤"
     }
   }
 }

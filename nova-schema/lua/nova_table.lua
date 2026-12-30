@@ -14,10 +14,23 @@
 
 local M = {}
 
+local hotkeys = require("nova_hotkeys")
+
 local PLUGIN_DIR = "plugins/"
 local CHOICES_FILE = "nova_table_choices.tsv"
 local MAX_CHOICES_SAVED = 2000
 local SEP = string.char(31)
+
+local function effective_page_size(ctx)
+    local raw = ctx and ctx:get_property("nova_candidate_count") or ""
+    local n = math.floor(tonumber(raw) or 8)
+    if n < 3 then n = 3 elseif n > 9 then n = 9 end
+    local label_start = ctx and ctx:get_property("nova_alt_label_start") or ""
+    if (label_start == "2" or (ctx and hotkeys.number_one_commits and hotkeys.number_one_commits(ctx))) and n > 8 then
+        n = 8
+    end
+    return n
+end
 
 local stats_loaded = false
 local wordfreq, pairfreq = {}, {}
@@ -397,7 +410,8 @@ local function clear_state(ctx)
     ctx:set_property("nova_tree_input", "")
 end
 
-local function build_tree(groups, words, chosen, focus)
+local function build_tree(groups, words, chosen, focus, page_size)
+    local limit = page_size or 8
     local lines = {}
     for i, b in ipairs(groups) do
         local pin = chosen[b.first]
@@ -414,18 +428,18 @@ local function build_tree(groups, words, chosen, focus)
         flags = flags .. "a0"
         local fields = { flags, tostring(b.first), tostring(b.last), b.code, words[i] .. SEP }
         if i == focus and not b.literal then
-            for j = 1, math.min(9, #b.choices) do
+            for j = 1, math.min(limit, #b.choices) do
                 fields[#fields + 1] = table.concat({ b.choices[j].text, "", b.last, b.first }, SEP)
             end
         elseif single_alts then
-            -- 单块重码留在词块树里以概览备选（o）展示，数字键 1..9 直接选对应备选上屏，
+            -- 单块重码留在词块树里以概览备选（o）展示，数字键 1..limit 直接选对应备选上屏，
             -- 避免在普通候选列表和词块树两种面板形态间来回跳动（nova-windows#23）。
             local added = 0
             for j = 1, #b.choices do
                 if b.choices[j].text ~= words[i] then
                     added = added + 1
                     fields[#fields + 1] = table.concat({ b.choices[j].text, "", b.last, b.first }, SEP)
-                    if added >= 6 then break end
+                    if added >= limit then break end
                 end
             end
         end
@@ -439,6 +453,10 @@ end
 -- 唯一的 Lua segmentor，放这里不用改方案的 segmentors。
 function M.seg(segmentation, env)
     local ctx = env.engine.context
+    if ctx:get_property("nova_layout_type") == "phonoshape" then
+        if not require("nova_raw_keys").seg(segmentation, env) then return false end
+        return require("nova_phonoshape").seg(segmentation, ctx)
+    end
     local st = state_for(ctx)
     if not st then return require("nova_raw_keys").seg(segmentation, env) end
     local input = segmentation.input
@@ -455,8 +473,6 @@ function M.seg(segmentation, env)
     return true
 end
 
-local hotkeys = require("nova_hotkeys")
-
 local function idle_toggle_allowed(key)
     return (key.keycode >= 0xffbe and key.keycode <= 0xffc9)
         or (key:ctrl() and key:alt())
@@ -468,6 +484,7 @@ end
 function M.keys(key, env)
     if key:release() or key:super() then return 2 end
     local ctx = env.engine.context
+    if ctx:get_property("nova_layout_type") == "phonoshape" then return require("nova_phonoshape").keys(key, ctx) end
     local st = state_for(ctx)
     if not st then return 2 end
 
@@ -549,9 +566,10 @@ function M.keys(key, env)
                 end
             end
         elseif hk_act == "select_num" and groups and #groups > 0 and hk_step and hk_step >= 1 and hk_step <= 9 then
+            local page_size = effective_page_size(ctx)
             if focus_cur > 0 then
                 local b = groups[focus_cur]
-                local selected = b and b.choices and b.choices[hk_step]
+                local selected = hk_step <= page_size and b and b.choices and b.choices[hk_step] or nil
                 if selected then
                     local p = pins(ctx)
                     p[b.first] = { code = b.code, text = selected.text }
@@ -567,7 +585,7 @@ function M.keys(key, env)
                 return 1
             elseif #groups == 1 and not groups[1].literal and #groups[1].choices > 1 then
                 local b = groups[1]
-                local selected = b.choices[hk_step + 1]
+                local selected = hk_step <= page_size and b.choices[hk_step + 1] or nil
                 if selected then
                     local id_key = b.code .. "\t" .. selected.text
                     st.learned[id_key] = (st.learned[id_key] or 0) + 1
@@ -676,7 +694,9 @@ function M.keys(key, env)
                 ctx:commit()
                 return 1
             end
-            local selected = b.choices[one_commits and (k - 48) or (k - 48 + 1)]
+            local page_size = effective_page_size(ctx)
+            local alt_slot = one_commits and (k - 49) or (k - 48)
+            local selected = alt_slot >= 1 and alt_slot <= page_size and b.choices[alt_slot + 1] or nil
             if selected then
                 local id_key = b.code .. "\t" .. selected.text
                 st.learned[id_key] = (st.learned[id_key] or 0) + 1
@@ -710,7 +730,9 @@ function M.keys(key, env)
         if focus > 0 then
             local b = groups[focus]
             if k >= 49 and k <= 57 and b then
-                local selected = b.choices[k - 48]
+                local page_size = effective_page_size(ctx)
+                local slot = k - 48
+                local selected = slot <= page_size and b.choices[slot] or nil
                 if selected then
                     local p = pins(ctx)
                     p[b.first] = { code = b.code, text = selected.text }
@@ -750,7 +772,9 @@ end
 
 function M.init(env)
     env.update = env.engine.context.update_notifier:connect(function(ctx)
-        if not ctx:is_composing() and ctx:get_property("nova_layout_type") == "table" then
+        if not ctx:is_composing() and ctx:get_property("nova_layout_type") == "phonoshape" then
+            require("nova_phonoshape").clear(ctx)
+        elseif not ctx:is_composing() and ctx:get_property("nova_layout_type") == "table" then
             clear_state(ctx)
         end
     end)
@@ -762,6 +786,7 @@ end
 
 -- Translator: 切块 + 词频/字对 beam 搜索，写 nova_tree 与候选词块表给 nova_lm_filter 重排。
 function M.func(input, seg, env)
+    if seg:has_tag("nova_ps") then return require("nova_phonoshape").translate(input, seg, env) end
     if not seg:has_tag("nova_table") then return end
     local ctx = env.engine.context
     local st = state_for(ctx)
@@ -785,15 +810,16 @@ function M.func(input, seg, env)
     env.previous = current
     env.previous_id = st.id
 
-    local tree = build_tree(groups, paths[1].words, chosen, focus)
+    ctx:set_property("nova_alt_label_start", hotkeys.number_one_commits(ctx) and "2" or "")
+    local page_size = effective_page_size(ctx)
+    local tree = build_tree(groups, paths[1].words, chosen, focus, page_size)
     ctx:set_property("nova_tree", tree)
     ctx:set_property("nova_tree_input", ctx.input)
-    ctx:set_property("nova_alt_label_start", hotkeys.number_one_commits(ctx) and "2" or "")
 
     if focus > 0 and groups[focus] then
         ctx:set_property("nova_table_words", "")
         local b = groups[focus]
-        for i = 1, math.min(9, #b.choices) do
+        for i = 1, math.min(page_size, #b.choices) do
             local opt = b.choices[i]
             local c = Candidate("nova_table_local", seg._start, seg._end, opt.text, "〔" .. b.code .. "〕")
             c.preedit = input
@@ -804,7 +830,7 @@ function M.func(input, seg, env)
 
     -- 供 nova_lm_filter 重排后按块更新树：每条候选一行，Tab 分隔各块文字。
     -- 单块时不交给 LM 重排，保持概览备选编号与 b.choices 一致。
-    local limit = math.min(#groups == 1 and 9 or 5, #paths)
+    local limit = math.min(#groups == 1 and math.max(9, page_size + 1) or 5, #paths)
     if #groups > 1 then
         local word_lines = {}
         for i = 1, limit do

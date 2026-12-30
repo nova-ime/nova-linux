@@ -194,4 +194,9 @@ local function func(input, env)
     end
 end
 
-return { func = func, _inject = inject }
+-- 音形段不含 abc 标签，也不需要为逐项转发候选创建协程。
+local function tags_match(seg)
+    return not seg:has_tag("nova_ps")
+end
+
+return { func = func, _inject = inject, tags_match = tags_match }

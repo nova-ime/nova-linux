@@ -43,6 +43,8 @@ typedef enum {
   NOVA_COLOR_PREEDIT,    /* 编码/拼音行文字（可选，未设时回退 PRIMARY） */
   NOVA_COLOR_DIVIDER,    /* 编码行与候选区分割线（可选，未设时回退 BRANCH） */
   NOVA_COLOR_CONNECTOR,  /* 词块间连接线统一色（可选，未设时跟随右侧词块语义色） */
+  NOVA_COLOR_CHIP_BORDER,/* 词块描边统一色（可选，未设时跟随该词块自身语义色） */
+  NOVA_COLOR_CARD_BORDER,/* 底板外框描边色（可选，未设时回退 BRANCH） */
   NOVA_COLOR_COUNT
 } NovaUIColor;
 
@@ -209,14 +211,65 @@ typedef enum {
 } NovaUISelectedCharStyle;
 
 typedef enum {
-  NOVA_PREVIEW_ALT_DASHED = 0, /* 默认规则：预测列备选格内侧加一圈词块色虚线 */
-  NOVA_PREVIEW_ALT_SOLID = 1   /* 无虚线：预测列备选格与焦点备选格同为实底 */
+  NOVA_PREVIEW_ALT_SOLID = 0,  /* 默认规则：实底，与焦点备选格样式一致 */
+  NOVA_PREVIEW_ALT_DASHED = 1  /* 虚线框：兼容显式设置 style/preview_alt: dashed 的自定义主题 */
 } NovaUIPreviewAltStyle;
 
 typedef enum {
-  NOVA_LAYOUT_SEGMENTED = 0, /* 分词词块树（v1 默认） */
-  NOVA_LAYOUT_CLASSIC = 1    /* 传统候选列表（v2 预留，v1 降级为 segmented） */
+  NOVA_LAYOUT_SEGMENTED = 0,  /* 分词词块树（默认） */
+  NOVA_LAYOUT_CLASSIC = 1,    /* 传统整句行 + 当前活跃词块候选列 */
+  NOVA_LAYOUT_HORIZONTAL = 2, /* 横轴单行式 */
+  NOVA_LAYOUT_INPUT_BOX = 3   /* 输入框式（整窗统一底板） */
 } NovaUILayoutMode;
+
+typedef enum {
+  NOVA_CAND_DIR_VERTICAL = 0,   /* 竖排候选 */
+  NOVA_CAND_DIR_HORIZONTAL = 1  /* 横排候选 */
+} NovaUICandidateDirection;
+
+typedef enum {
+  NOVA_CAND_CONTAINER_PILLS = 0, /* 独立胶囊格 */
+  NOVA_CAND_CONTAINER_CARD = 1   /* 连续卡片容器 */
+} NovaUICandidateContainer;
+
+typedef enum {
+  NOVA_HIGHLIGHT_FILL = 0,      /* 实底高亮 */
+  NOVA_HIGHLIGHT_INDICATOR = 1, /* 侧边/底边指示条 */
+  NOVA_HIGHLIGHT_BORDER = 2,    /* 边框描边高亮 */
+  NOVA_HIGHLIGHT_TEXT = 3       /* 仅文字变色 */
+} NovaUIHighlightStyle;
+
+typedef enum {
+  NOVA_LABEL_PLAIN = 0, /* 1 词 */
+  NOVA_LABEL_DOT = 1,   /* 1. 词 */
+  NOVA_LABEL_NONE = 2   /* 隐藏序号 */
+} NovaUILabelFormat;
+
+typedef enum {
+  NOVA_CHIP_FILL_SOLID = 0, /* 实底填充（默认） */
+  NOVA_CHIP_FILL_NONE = 1,  /* 无底色（下划线或描边区分状态） */
+  NOVA_CHIP_FILL_TINT = 2   /* 低透明语义底色 */
+} NovaUIChipFill;
+
+typedef enum {
+  NOVA_CHIP_TONE_BLUE = 0,
+  NOVA_CHIP_TONE_PURPLE = 1,
+  NOVA_CHIP_TONE_ORANGE = 2,
+  NOVA_CHIP_TONE_GREEN = 3,
+  NOVA_CHIP_TONE_FOCUS = 4
+} NovaUIChipTone;
+
+typedef enum {
+  NOVA_BOX_ROLE_GENERIC = 0,
+  NOVA_BOX_ROLE_PREEDIT_BG = 1,
+  NOVA_BOX_ROLE_CANDIDATE_CARD = 2,
+  NOVA_BOX_ROLE_CHIP_BLUE = 3,
+  NOVA_BOX_ROLE_CHIP_PURPLE = 4,
+  NOVA_BOX_ROLE_CHIP_ORANGE = 5,
+  NOVA_BOX_ROLE_CHIP_GREEN = 6,
+  NOVA_BOX_ROLE_CHIP_FOCUS = 7,
+  NOVA_BOX_ROLE_ALT_CELL = 8
+} NovaUIBoxRole;
 
 typedef enum {
   NOVA_BACKDROP_AUTO = 0,    /* 默认：仅普通列表画底板，分词悬浮无整窗底板 */
@@ -268,7 +321,7 @@ typedef struct {
   double row_height;   /* 行高 / 字号（1.5） */
   double chip_height;  /* 词块高 / 字号（1.6） */
   int selected_char_style; /* NovaUISelectedCharStyle，主题默认下划线，零初始化保留旧版反色 */
-  int preview_alt_style;   /* NovaUIPreviewAltStyle，默认 0（虚线） */
+  int preview_alt_style;   /* NovaUIPreviewAltStyle，默认 0（实底） */
 } NovaUIStyle;
 
 typedef struct {
@@ -280,6 +333,20 @@ typedef struct {
   double radius;
   NovaUIColor color;
 } NovaUIBox;
+
+typedef struct {
+  NovaUIRect rect;
+  double radius;
+  double width;
+  NovaUIColor color;
+} NovaUIStroke;
+
+typedef struct {
+  NovaUIRect rect;
+  NovaUIChipTone tone;
+  int focused;
+  int pinned;
+} NovaUIChipRegion;
 
 typedef struct {
   const char* text;
@@ -335,6 +402,12 @@ typedef struct {
   int run_count;
   const NovaUIHit* hits;
   int hit_count;
+  /* v2 追加：描边、低透明语义底块、与 boxes[] 等长的角色标记（NovaUIBoxRole）。 */
+  const NovaUIStroke* strokes;
+  int stroke_count;
+  const NovaUIBox* tint_boxes;
+  int tint_box_count;
+  const int* box_roles;
 } NovaUILayoutView;
 
 typedef struct {
@@ -361,6 +434,9 @@ typedef struct {
   double divider_y;
   double divider_left;
   double divider_right;
+  /* v2 追加（纯值字段）：仅候选列/候选栏的外接矩形（不含主词块行），无时全 0。 */
+  NovaUIRect candidate_list_rect;
+  int has_candidate_list;
 } NovaUIRegions;
 
 typedef struct NovaUILayout NovaUILayout;
@@ -374,6 +450,8 @@ NovaUILayout* nova_ui_layout_create_v2(const NovaUIContent* content, const NovaU
                                        const NovaUILayoutOptions* options, NovaUIMeasureFnV2 measure, void* user);
 const NovaUILayoutView* nova_ui_layout_view(const NovaUILayout* layout);
 const NovaUIRegions* nova_ui_layout_regions(const NovaUILayout* layout);
+/* 返回本次排版生成的全部词块区域（只读，生命周期同 layout）；调用方应按值拷贝后再 free layout。 */
+const NovaUIChipRegion* nova_ui_layout_chips(const NovaUILayout* layout, int* count);
 void nova_ui_layout_free(NovaUILayout* layout);
 
 /* 词块加满备选的高度，用来判断光标下方放不放得下。 */

@@ -18,6 +18,8 @@ int Utf16Length(const std::string& s);
 
 struct BlockStore {
   std::string flags, page, word;
+  std::vector<int> breaks;
+  bool has_breaks = false;
   std::vector<std::string> alt_texts;
   NovaUIBlock block;
   std::vector<NovaUIChoice> alts;
@@ -35,9 +37,18 @@ struct ResolvedThemeStyle {
   double row_height = 1.5;
   double chip_height = 1.6;
   double preedit_gap = 6;
+  double item_gap = 3;
+  bool item_gap_explicit = false;
+  double chip_border = 0;
+  double card_border = 0;
   NovaUISelectedCharStyle selected_char_style = NOVA_SELECTED_CHAR_UNDERLINE;
-  NovaUIPreviewAltStyle preview_alt_style = NOVA_PREVIEW_ALT_DASHED;
+  NovaUIPreviewAltStyle preview_alt_style = NOVA_PREVIEW_ALT_SOLID;
   NovaUILayoutMode mode = NOVA_LAYOUT_SEGMENTED;
+  NovaUICandidateDirection candidate_direction = NOVA_CAND_DIR_VERTICAL;
+  NovaUICandidateContainer candidate_container = NOVA_CAND_CONTAINER_PILLS;
+  NovaUIHighlightStyle highlight = NOVA_HIGHLIGHT_FILL;
+  NovaUILabelFormat label_format = NOVA_LABEL_PLAIN;
+  NovaUIChipFill chip_fill = NOVA_CHIP_FILL_SOLID;
   NovaUIBackdrop backdrop = NOVA_BACKDROP_AUTO;
   NovaUIPreeditPosition preedit_position = NOVA_PREEDIT_AUTO;
   NovaUIConnectorStyle connector = NOVA_CONNECTOR_BAR;
@@ -46,6 +57,8 @@ struct ResolvedThemeStyle {
   NovaUISyllableSeparator syllable_separator = NOVA_SYLLABLE_SPACE;
   bool has_preedit_color = false;
   bool has_connector_color = false;
+  bool has_chip_border_color = false;
+  bool has_card_border_color = false;
 };
 
 void FillResolvedThemeStyle(const NovaUITheme* theme, ResolvedThemeStyle* out);
