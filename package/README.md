@@ -22,6 +22,8 @@ tar -xzf nova-linux-版本-arch-x86_64.tar.gz
 
 进入解压出的目录，以普通用户运行 `./install.sh`。完成后重载 Fcitx 5，在输入法列表中添加「Nova 星语（全拼）」或「Nova 星语（自然码）」。应用菜单和 Fcitx 输入法菜单提供「Nova 星语设置」，可切换打法和管理插件。升级时用新版安装包重复同一流程。KDE Wayland 用户可以在系统设置的「虚拟键盘」中切到「无」，应用后再切回 Fcitx 5。包内的 `docs/compatibility.md` 说明了不同桌面和应用的使用方式。听写、词库、短语、皮肤工坊和推理后端的使用方法见 [docs/usage.md](docs/usage.md)。
 
+本版新装默认使用智能音形 2.0。已有用户沿用原来的引擎，可在「输入方式 → 拼音引擎」切换。「中英混输」「简拼」「智能纠错」分别在「选项」开启。
+
 Arch 用户可以用 `./install.sh --standard-panel` 切换到 Fcitx 5 普通候选窗。若已有自己维护的 Classic UI 插件配置，也可以用该模式安装。
 
 ## 来源与许可

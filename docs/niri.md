@@ -1,6 +1,6 @@
 # Nova 星语 · Niri 版
 
-`v1.0.6.3-beta.14-niri.1` 面向 Arch Linux x86_64 及声明 `ID_LIKE=arch` 的衍生系统，需要 AVX2。安装包包含常规全拼、双拼、拼音整句模型、词库、彩色候选窗、设置和插件管理。本版使用 CPU，不包含实验性联想模型。KDE 和普通版使用原来的目录。
+`v1.0.6.3-beta.15-niri.1` 面向 Arch Linux x86_64 及声明 `ID_LIKE=arch` 的衍生系统，需要 AVX2。安装包包含经典和智能音形两种引擎、拼音整句模型、词库、四种候选窗、设置和插件管理。新装默认使用 2.0，升级保留原来的引擎选择。本版使用 CPU，不包含实验性联想模型。KDE 和普通版使用原来的目录。
 
 ## 安装
 
@@ -20,7 +20,7 @@ sudo pacman -S --needed fcitx5 fontconfig python leveldb marisa opencc yaml-cpp 
   set -eu
   tmp=$(mktemp -d)
   trap 'rm -r -- "$tmp"' EXIT
-  url=https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1
+  url=https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1
   curl -fsSL "$url/install-arch-cn.sh" -o "$tmp/install.sh"
   bash "$tmp/install.sh"
 )
@@ -62,13 +62,13 @@ nova="${XDG_DATA_HOME:-$HOME/.local/share}/nova-niri/nova-niri"
 
 ## 来源与构建
 
-本版基于 [nova-linux 9999101](https://github.com/nova-ime/nova-linux/commit/999910131fc5284b4b9514aedf533049f83cf98e)。[下载配套源码](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1/nova-linux-v1.0.6.3-beta.14-niri.1-source.tar.gz) · [SHA256SUMS](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1/SHA256SUMS)
+本版与 [Nova Linux beta.15](https://github.com/nova-ime/nova-linux/tree/v1.0.6.3-beta.15) 使用同一份源码，构建时单独启用 Niri 适配。[下载配套源码](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1/nova-linux-v1.0.6.3-beta.15-niri.1-source.tar.gz) · [SHA256SUMS](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1/SHA256SUMS)
 
 项目采用 GPL-3.0，Fcitx 5 模块及第三方依赖保留原许可，详见包内 `LICENSE.txt` 和 `licenses/`。模型、词表和词库出处见安装包的 `docs/arch-package.md`。在配套源码目录中按 `INSTALL.md` 安装构建依赖后，运行以下命令。
 
 ```bash
 NOVA_NIRI=1 scripts/build.sh --nova-panel
-scripts/package-release.sh v1.0.6.3-beta.14-niri.1 .build/dist
+scripts/package-release.sh v1.0.6.3-beta.15-niri.1 .build/dist
 ```
 
 ## 复测

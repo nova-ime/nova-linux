@@ -26,7 +26,7 @@ Release 中的 `install-arch-cn.sh` 自带版本及 HTTPS 镜像地址。从镜�
 `-niri.N` 后缀使用独立的镜像目录。普通发布索引和 GitHub Release 继续指向原有版本。按 [Niri 说明](niri.md) 在干净提交上构建和验证安装包后，从同一个提交导出配套源码，再运行镜像脚本。
 
 ```bash
-version=v1.0.6.3-beta.14-niri.1
+version=v1.0.6.3-beta.15-niri.1
 name=nova-linux-$version-source
 git archive --prefix="$name/" --format=tar.gz -o ".build/dist/$name.tar.gz" HEAD
 scripts/publish-arch-mirror.sh "$version" .build/dist

@@ -7,7 +7,7 @@ Linux发行版本较多，因此各发行版由各自的维护者提供安装包
 | 发行版 | 维护者 | 状态 |
 | --- | --- | --- |
 | Arch Linux · x86_64 | [Hikari16665](https://github.com/Hikari16665) | [GitHub Releases](https://github.com/nova-ime/nova-linux/releases) |
-| Arch Linux (CN Mirror) · x86_64 | [Hikari16665](https://github.com/Hikari16665) | [安装普通版](#中国大陆镜像) · [安装Niri预览版](#niri-预览版) |
+| Arch Linux (CN Mirror) · x86_64 | [Hikari16665](https://github.com/Hikari16665) | [安装普通版](#中国大陆镜像) · [安装Niri预览版](#niri-预览版安装) |
 | Ubuntu 26.04 · x86_64 | 待认领 | 最小实现，待认领* |
 | Debian 13 · x86_64 | 待认领 | 最小实现，待认领* |
 
@@ -17,12 +17,15 @@ Arch 移植基于 Fcitx 5，使用 Nova 彩色候选窗，在使用前请先确�
 
 ## Arch Linux 测试版安装
 
-[v1.0.6.3-beta.14](https://github.com/nova-ime/nova-linux/releases/tag/v1.0.6.3-beta.14) [中国大陆镜像安装脚本](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14/install-arch-cn.sh)已经准备好。欢迎使用。  
+[v1.0.6.3-beta.15](https://github.com/nova-ime/nova-linux/releases/tag/v1.0.6.3-beta.15) · [中国大陆镜像安装脚本](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15/install-arch-cn.sh)
 
-本次预发布对应 [macOS](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.14) 和 [Windows](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.14) 的 `v1.0.6.3-beta.14`。使用 Niri 的用户可直接安装基于此版本的 [Niri 预览版](#niri-预览版)。
+本次预发布对应 [macOS](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.15) 和 [Windows](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.15) 的 `v1.0.6.3-beta.15`。使用 Niri 的用户可直接安装基于此版本的 [Niri 预览版](#niri-预览版安装)。
 
 | 功能 | 使用方法 |
 | --- | --- |
+| 智能音形 2.0 | 新装默认启用，升级保留原引擎。在「输入方式」切换 1.0 与 2.0。双拼支持小写直输辅助码。 |
+| 输入选项 | 在「选项」分别开启中英混输、简拼、智能纠错。每页可显示 3 至 9 个备选。 |
+| 候选窗 | 在「外观」选择分词词块、经典整句、横排单行或输入框。输入框模式下按 Tab 后可用数字选词。 |
 | 本地词库与短语 | 在「插件」导入搜狗细胞词库、Rime 词库或文本词表。在「高级」管理短语、恢复屏蔽的词条。 |
 | 皮肤工坊 | 在「外观」预览主题，确认后点「应用主题」。[Linux 版工坊](https://github.com/Hikari16665/Nova-skin-studio-linux) 可单独安装。 |
 | 离线听写 | 在「插件」下载语音包，到「语音」启用。按住右 Alt 说话，松开上屏，Esc 取消。 |
@@ -68,9 +71,9 @@ Arch 移植基于 Fcitx 5，使用 Nova 彩色候选窗，在使用前请先确�
 
 ### Niri 预览版安装
 
-**`v1.0.6.3-beta.14-niri.1`** 面向 Arch Linux x86_64，要求 CPU 支持 AVX2，Fcitx 版本至少为 5.1.23。
+**`v1.0.6.3-beta.15-niri.1`** 面向 Arch Linux x86_64，要求 CPU 支持 AVX2，Fcitx 版本至少为 5.1.23。
 
-[完整安装包](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1/nova-linux-v1.0.6.3-beta.14-niri.1-arch-x86_64.tar.gz) [配套源码](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1/nova-linux-v1.0.6.3-beta.14-niri.1-source.tar.gz) [SHA256SUMS](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1/SHA256SUMS)
+[完整安装包](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1/nova-linux-v1.0.6.3-beta.15-niri.1-arch-x86_64.tar.gz) [配套源码](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1/nova-linux-v1.0.6.3-beta.15-niri.1-source.tar.gz) [SHA256SUMS](https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1/SHA256SUMS)
 
 按 [Niri 说明](docs/niri.md#安装) 安装系统依赖后，以普通用户运行以下命令即可安装。
 
@@ -80,9 +83,9 @@ Arch 移植基于 Fcitx 5，使用 Nova 彩色候选窗，在使用前请先确�
   work=$(mktemp -d)
   trap 'rm -r -- "$work"' EXIT
   cd -- "$work"
-  url=https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.14-niri.1
+  url=https://artipub.oss-cn-beijing.aliyuncs.com/nova-linux/releases/v1.0.6.3-beta.15-niri.1
   curl -fsSL "$url/install-arch-cn.sh" -o install-arch-cn.sh
-  echo 'd140c164a9da76825346ffefa6af435ee8cbfcc8668de1d391a906a214420bf9  install-arch-cn.sh' | sha256sum -c -
+  echo '15391e117370d49e8f43b61713c18021a58263cb47b66cbc79c2e99f1a3198ed  install-arch-cn.sh' | sha256sum -c -
   bash install-arch-cn.sh
 )
 ```
@@ -107,7 +110,7 @@ nova="${XDG_DATA_HOME:-$HOME/.local/share}/nova-niri/nova-niri"
 | 切换当前词块 | Tab / Shift+Tab |
 | 换成某个备选 | 按对应数字，或点击备选 |
 | 在句内移动 | 左右方向键，或点击原始字母 |
-| 翻候选页 | Page Up / Page Down |
+| 翻候选页 | Page Up / Page Down，或 `-` / `=` |
 
 彩色候选窗由 Fcitx 5 的 Classic UI 提供。应用使用原生 Wayland 输入协议时，KWin 或 Niri 会将候选窗放在文本光标附近。若 Qt 应用通过自己的 Fcitx 输入模块绘制候选窗，它会显示框架提供的普通候选列表。
 

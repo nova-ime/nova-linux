@@ -1,5 +1,13 @@
 # 更新记录
 
+## [v1.0.6.3-beta.15](https://github.com/nova-ime/nova-linux/releases/tag/v1.0.6.3-beta.15)（预发布）
+
+- 同步 [macOS beta.15](https://github.com/nova-ime/nova-macos/releases/tag/v1.0.6.3-beta.15) 和 [Windows beta.15](https://github.com/nova-ime/nova-windows/releases/tag/v1.0.6.3-beta.15)。新装启用智能音形 2.0，升级保留原引擎。可在输入方式和插件页切回 1.0。
+- 全拼、双拼共用辅助码。2.0 支持直接切换码表，双拼可小写直输。中英混输、简拼、智能纠错分别设置，默认关闭。保留旧版明确设置的混输选项。
+- 新增经典整句、横排单行、输入框三种形态的深浅色主题。输入框可暂存标点、数字和英文。备选每页 3 至 9 项，默认 8 项。设置页可编辑布局、样式、字体、配色并预览，支持 v2 图片皮肤及旧版 v1。
+- 修复手动分隔英文被误切、缺词时尾字被遮挡和输入框中鼠标点选误插数字。修正 X11 和 XWayland 暂缺定位时的候选窗跳动。自定义短语支持 `{{time_compact}}`。
+- Niri 独立预览版 `v1.0.6.3-beta.15-niri.1` 同步这些输入和外观更新，继续使用独立配置、CPU 推理和镜像目录。
+
 ## v1.0.6.3-beta.14-niri.1（Arch x86_64 独立预览版）
 
 - 适配 Niri 的 Wayland 文本输入。处理浏览器切换普通框与密码框时的重复激活，提前发送首次键盘接管请求。

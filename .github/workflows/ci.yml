@@ -93,6 +93,8 @@ jobs:
             .build/downloads/gpt2.gguf
             .build/downloads/charmap.tsv
             .build/downloads/zrm.zip
+            .build/downloads/flypy.zip
+            .build/downloads/moqi.zip
             .build/downloads/onnxruntime-linux-x64-1.23.2.tgz
           key: nova-release-downloads-${{ hashFiles('scripts/prepare-data.sh', 'scripts/prepare-onnxruntime.sh') }}
 
